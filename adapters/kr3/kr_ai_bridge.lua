@@ -1,6 +1,7 @@
 -- adapters/kr3/kr_ai_bridge.lua
--- Phase 1B: Read-only tactical state, safe pause/auto-pause, and 9 native "front-door" write actions
--- for KR3 (Kingdom Rush Origins). Loaded via `-custom_script kr_ai_bridge` + LUA_PATH (0 bytes modified in game dir).
+-- Phase 2 (Adapter Feature-Freeze for Phase 3): Read-only tactical state, ring-buffer battle event_log,
+-- full 7-trigger auto-pause, and 9 native "front-door" write actions for KR3 (Kingdom Rush Origins).
+-- Loaded via `-custom_script kr_ai_bridge` + LUA_PATH (0 bytes modified in game dir; never writes to save files).
 
 local socket = require("socket")
 local json = require("json")
@@ -8,10 +9,11 @@ local bit = require("bit")
 
 local BRIDGE_HOST = "127.0.0.1"
 local BRIDGE_PORT = 18770
-local BRIDGE_VERSION = "0.2.0-phase1b"
+local BRIDGE_VERSION = "0.3.0-phase2"
 local MAX_LINE_BYTES = 65536
 local MAX_CLIENTS = 4
 local MAX_COMMANDS_PER_FRAME = 16
+local EVENT_LOG_CAPACITY = 256
 
 local M = {
 	host = BRIDGE_HOST,
@@ -20,6 +22,7 @@ local M = {
 	server = nil,
 	clients = {},
 	initialized = false,
+	signals_registered = false,
 	last_error = nil,
 	pending_restart = false,
 	auto_pause = {
@@ -28,16 +31,29 @@ local M = {
 		new_enemy_type = true,
 		leak_danger = true,
 		leak_danger_nodes = 12,
-		max_run_seconds = 0, -- 0 disables timer-based auto-pause
+		max_run_seconds = 0, -- 0 disables simulation-clock timer auto-pause
+		gold_threshold = 0, -- 0 disables gold-threshold auto-pause
+		hero_low_hp = 0, -- (0, 1) fraction (e.g. 0.35); 0 disables
+		hero_died = true, -- triggers when any hero transitions alive -> dead
 	},
 	tracker = {
 		battle_key = nil,
 		last_wave_number = 0,
+		last_lives = nil,
+		last_outcome_reported = false,
 		seen_enemy_types = {},
 		leak_alerted_ids = {},
+		hero_dead_state = {},
+		hero_low_hp_alerted = {},
+		gold_threshold_armed = true,
 		run_start_tick_ts = nil,
 		was_paused = true,
 		last_auto_pause = nil,
+	},
+	event_log = {
+		next_seq = 1,
+		dropped = 0,
+		items = {},
 	},
 }
 
@@ -196,8 +212,55 @@ local function is_notification_open(g)
 	return false
 end
 
+local function serialize_game_outcome(outcome)
+	if outcome == nil then
+		return nil
+	end
+	if type(outcome) == "table" then
+		return {
+			victory = (outcome.victory == true),
+			stars = finite_num(outcome.stars) or 0,
+			lives_left = finite_num(outcome.lives_left) or 0,
+			level_idx = outcome.level_idx,
+			level_mode = outcome.level_mode,
+			level_difficulty = outcome.level_difficulty,
+		}
+	end
+	return { raw = tostring(outcome) }
+end
+
+-- ============================================================
+-- In-Memory Event Ring Buffer (never touches game save files)
+-- ============================================================
+
+local function push_event(ev_type, payload, g)
+	local store = (g and type(g.store) == "table") and g.store or nil
+	local seq = M.event_log.next_seq
+	M.event_log.next_seq = seq + 1
+
+	local entry = {
+		seq = seq,
+		type = ev_type,
+		tick = store and finite_num(store.tick) or 0,
+		tick_ts = store and round2(store.tick_ts) or 0,
+		wave = store and finite_num(store.wave_group_number) or 0,
+		data = payload or {},
+	}
+	table.insert(M.event_log.items, entry)
+	if #M.event_log.items > EVENT_LOG_CAPACITY then
+		table.remove(M.event_log.items, 1)
+		M.event_log.dropped = M.event_log.dropped + 1
+	end
+	return entry
+end
+
+local function clear_events()
+	M.event_log.next_seq = 1
+	M.event_log.dropped = 0
+	M.event_log.items = {}
+end
+
 -- Hard redline guard for all gameplay write / restart operations.
--- opts.allow_outcome=true permits restart_level from victory/defeat screens while still blocking Slot 1.
 function M.assert_write_allowed(opts)
 	opts = type(opts) == "table" and opts or {}
 	local slot_idx = get_active_slot_idx()
@@ -223,13 +286,19 @@ end
 function M.reset_tracker(reason)
 	M.tracker.battle_key = nil
 	M.tracker.last_wave_number = 0
+	M.tracker.last_lives = nil
+	M.tracker.last_outcome_reported = false
 	M.tracker.seen_enemy_types = {}
 	M.tracker.leak_alerted_ids = {}
+	M.tracker.hero_dead_state = {}
+	M.tracker.hero_low_hp_alerted = {}
+	M.tracker.gold_threshold_armed = true
 	M.tracker.run_start_tick_ts = nil
 	M.tracker.was_paused = true
 	M.tracker.last_auto_pause = nil
+	clear_events()
 	if reason then
-		log_msg("info", "Tracker reset (%s)", tostring(reason))
+		log_msg("info", "Tracker & event_log reset (%s)", tostring(reason))
 	end
 end
 
@@ -243,26 +312,7 @@ local function make_battle_key(store)
 	)
 end
 
-local function sync_battle_tracker(g)
-	if not is_in_active_battle(g) then
-		if M.tracker.battle_key ~= nil then
-			M.reset_tracker("left_battle")
-		end
-		return
-	end
-	local store = g.store
-	local key = make_battle_key(store)
-	if M.tracker.battle_key ~= key then
-		M.reset_tracker("battle_changed")
-		M.tracker.battle_key = key
-		M.tracker.last_wave_number = store.wave_group_number or 0
-		M.tracker.run_start_tick_ts = finite_num(store.tick_ts) or 0
-		M.tracker.was_paused = (store.paused == true)
-	end
-end
-
 -- Runs up to max_ticks synchronous simulation ticks without toggling store.paused (so auto-pause never misfires).
--- Used to settle deferred tower_upgrade / wave_spawn mutations immediately inside paused windows.
 local function pulse_sim_ticks(g, max_ticks, done_fn)
 	local sim = g.simulation
 	local store = g.store
@@ -400,6 +450,15 @@ local function serialize_tower(e, store)
 		rally_range = finite_num(e.barrack.rally_range)
 	end
 
+	local attack_range = nil
+	if type(e.attacks) == "table" and not e.attacks.hide_range then
+		attack_range = finite_num(e.attacks.range)
+	end
+	local range_offset = nil
+	if type(t.range_offset) == "table" then
+		range_offset = { x = round2(t.range_offset.x) or 0, y = round2(t.range_offset.y) or 0 }
+	end
+
 	return {
 		id = e.id,
 		holder_id = t.holder_id,
@@ -414,6 +473,8 @@ local function serialize_tower(e, store)
 		spent = finite_num(t.spent) or 0,
 		can_be_sold = (t.can_be_sold == true),
 		can_rally = can_rally or (e.barrack ~= nil),
+		attack_range = attack_range,
+		range_offset = range_offset,
 		rally_range = rally_range,
 		rally_pos = rally_pos,
 		build_options = build_options,
@@ -447,7 +508,6 @@ local function find_tower_entity(store, params)
 		if type(e) == "table" and type(e.tower) == "table" then
 			return e
 		end
-		-- Fallback numeric/string coercion lookup
 		local num_id = tonumber(params.tower_id)
 		if num_id ~= nil then
 			e = store.entities[num_id]
@@ -690,6 +750,16 @@ local function collect_abilities(g)
 	return abilities
 end
 
+local function list_usable_ability_ids(g)
+	local ready_ids = {}
+	for _, ab in ipairs(collect_abilities(g)) do
+		if ab.usable then
+			table.insert(ready_ids, ab.id)
+		end
+	end
+	return ready_ids
+end
+
 local function compute_enemy_progress(path_db, nav_path)
 	if not path_db or type(nav_path) ~= "table" or nav_path.pi == nil then
 		return nil, nil
@@ -741,6 +811,7 @@ local function collect_enemies(store)
 					hp_max = type(e.health) == "table" and round2(e.health.hp_max) or nil,
 					armor = type(e.health) == "table" and round2(e.health.armor) or 0,
 					magic_armor = type(e.health) == "table" and round2(e.health.magic_armor) or 0,
+					lives_cost = finite_num(e.enemy.lives_cost) or 1,
 					flying = flying,
 					speed = type(e.motion) == "table" and round2(e.motion.max_speed) or nil,
 					path_index = type(e.nav_path) == "table" and e.nav_path.pi or nil,
@@ -782,7 +853,7 @@ local function collect_paths()
 		local node_count = type(main_nodes) == "table" and #main_nodes or 0
 		local waypoints = {}
 		if node_count > 0 then
-			local step = math.max(1, math.floor(node_count / 10))
+			local step = math.max(1, math.floor(node_count / 24))
 			for ni = 1, node_count, step do
 				local pt = main_nodes[ni]
 				if type(pt) == "table" then
@@ -796,10 +867,14 @@ local function collect_paths()
 				end
 			end
 		end
+		local start_pos = (#waypoints > 0) and { x = waypoints[1].x, y = waypoints[1].y } or nil
+		local exit_pos = (#waypoints > 0) and { x = waypoints[#waypoints].x, y = waypoints[#waypoints].y } or nil
 		table.insert(paths, {
 			path_index = pi,
 			active = active,
 			node_count = node_count,
+			start_pos = start_pos,
+			exit_pos = exit_pos,
 			waypoints = waypoints,
 		})
 	end
@@ -850,17 +925,238 @@ local function collect_waves_peek(store)
 	}
 end
 
-local function evaluate_auto_pause(g)
-	if not M.auto_pause.enabled then
+-- ============================================================
+-- Native Battle Signal Registration & Telemetry Polling
+-- ============================================================
+
+local function register_battle_signals()
+	if M.signals_registered then
 		return
 	end
+	local sig = safe_require("hump.signal")
+	if type(sig) ~= "table" or type(sig.register) ~= "function" then
+		return
+	end
+
+	-- Fired by systems.lua goal_line P#45 L1478 right before store.lives = clamp(lives - e.enemy.lives_cost)
+	sig.register("enemy-reached-goal", function(e)
+		pcall(function()
+			local g = get_live_game()
+			if not g then
+				return
+			end
+			local store = g.store
+			local lives_before = finite_num(store.lives) or 0
+			local cost = (type(e) == "table" and type(e.enemy) == "table" and finite_num(e.enemy.lives_cost)) or 1
+			local lives_after = math.max(0, lives_before - cost)
+			-- Sync tracker.last_lives so polling fallback does not double-record this leak
+			M.tracker.last_lives = lives_after
+
+			local f_flying = rawget(_G, "F_FLYING")
+			local flying = false
+			if f_flying and type(e) == "table" and type(e.vis) == "table" and type(e.vis.flags) == "number" then
+				flying = (bit.band(e.vis.flags, f_flying) ~= 0)
+			end
+			push_event("enemy_leaked", {
+				enemy_id = type(e) == "table" and e.id or nil,
+				template_name = type(e) == "table" and e.template_name or "unknown",
+				path_index = (type(e) == "table" and type(e.nav_path) == "table") and e.nav_path.pi or nil,
+				lives_cost = cost,
+				lives_before = lives_before,
+				lives_after = lives_after,
+				armor = (type(e) == "table" and type(e.health) == "table") and (round2(e.health.armor) or 0) or 0,
+				magic_armor = (type(e) == "table" and type(e.health) == "table") and (round2(e.health.magic_armor) or 0) or 0,
+				flying = flying,
+				idle_gold = finite_num(store.player_gold) or 0,
+				ready_abilities = list_usable_ability_ids(g),
+			}, g)
+		end)
+	end)
+
+	sig.register("game-victory", function(store)
+		pcall(function()
+			local g = get_live_game()
+			if not g or M.tracker.last_outcome_reported then
+				return
+			end
+			M.tracker.last_outcome_reported = true
+			push_event("game_outcome", {
+				result = "victory",
+				outcome = serialize_game_outcome((store or g.store).game_outcome),
+				lives = finite_num((store or g.store).lives) or 0,
+				gold = finite_num((store or g.store).player_gold) or 0,
+			}, g)
+		end)
+	end)
+
+	sig.register("game-defeat", function(store)
+		pcall(function()
+			local g = get_live_game()
+			if not g or M.tracker.last_outcome_reported then
+				return
+			end
+			M.tracker.last_outcome_reported = true
+			push_event("game_outcome", {
+				result = "defeat",
+				outcome = serialize_game_outcome((store or g.store).game_outcome),
+				lives = finite_num((store or g.store).lives) or 0,
+				gold = finite_num((store or g.store).player_gold) or 0,
+			}, g)
+		end)
+	end)
+
+	M.signals_registered = true
+end
+
+local function sync_battle_tracker(g)
+	if not g then
+		if M.tracker.battle_key ~= nil then
+			M.reset_tracker("left_battle")
+		end
+		return
+	end
+	local store = g.store
+	local key = make_battle_key(store)
+	if M.tracker.battle_key ~= key then
+		M.reset_tracker("battle_changed")
+		M.tracker.battle_key = key
+		M.tracker.last_wave_number = finite_num(store.wave_group_number) or 0
+		M.tracker.last_lives = finite_num(store.lives)
+		M.tracker.run_start_tick_ts = finite_num(store.tick_ts) or 0
+		M.tracker.was_paused = (store.paused == true)
+		push_event("battle_start", {
+			level_idx = store.level_idx,
+			level_mode = store.level_mode,
+			level_difficulty = store.level_difficulty,
+			initial_lives = finite_num(store.lives) or 0,
+			initial_gold = finite_num(store.player_gold) or 0,
+		}, g)
+	end
+
+	-- Fallback outcome telemetry (covers cases where game_outcome is set without firing signal)
+	if store.game_outcome ~= nil and not M.tracker.last_outcome_reported then
+		M.tracker.last_outcome_reported = true
+		local out_s = serialize_game_outcome(store.game_outcome)
+		local res_str = (out_s and out_s.victory == true) and "victory" or "defeat"
+		push_event("game_outcome", {
+			result = res_str,
+			outcome = out_s,
+			lives = finite_num(store.lives) or 0,
+			gold = finite_num(store.player_gold) or 0,
+		}, g)
+	end
+end
+
+-- Polls telemetry events (lives delta fallback, wave transitions, hero death/revive) and evaluates all 7 auto-pause triggers.
+local function poll_events_and_auto_pause(g)
 	if not is_in_active_battle(g) then
 		return
 	end
 	local store = g.store
-	local paused = (store.paused == true)
 
-	if paused then
+	-- Fallback lives-drop telemetry (handles multi-life drops if signal wasn't fired)
+	local cur_lives = finite_num(store.lives)
+	if cur_lives ~= nil then
+		if M.tracker.last_lives ~= nil and cur_lives < M.tracker.last_lives then
+			local delta = M.tracker.last_lives - cur_lives
+			push_event("enemy_leaked", {
+				enemy_id = nil,
+				template_name = "unknown_lives_drop",
+				path_index = nil,
+				lives_cost = delta,
+				lives_before = M.tracker.last_lives,
+				lives_after = cur_lives,
+				armor = 0,
+				magic_armor = 0,
+				flying = false,
+				idle_gold = finite_num(store.player_gold) or 0,
+				ready_abilities = list_usable_ability_ids(g),
+			}, g)
+		end
+		M.tracker.last_lives = cur_lives
+	end
+
+	-- Track wave transitions & hero death/revive events even if auto_pause is disabled
+	local wave_just_started = nil
+	local cur_wave = finite_num(store.wave_group_number) or 0
+	if cur_wave > (M.tracker.last_wave_number or 0) then
+		M.tracker.last_wave_number = cur_wave
+		wave_just_started = cur_wave
+		push_event("wave_start", { wave = cur_wave, gold = finite_num(store.player_gold) or 0 }, g)
+	end
+
+	local hero_just_died = nil
+	local hero_low_hp_hit = nil
+	local low_hp_thresh = finite_num(M.auto_pause.hero_low_hp) or 0
+	local heroes = collect_hero_entities(g)
+	for _, h in ipairs(heroes) do
+		local hid = h.id
+		if hid ~= nil and type(h.health) == "table" then
+			local is_dead = (h.health.dead == true)
+			local prev_dead = M.tracker.hero_dead_state[hid]
+			if prev_dead == nil then
+				M.tracker.hero_dead_state[hid] = is_dead
+				if is_dead then
+					hero_just_died = { hero_id = hid, template_name = h.template_name }
+					push_event("hero_died", {
+						hero_id = hid,
+						template_name = h.template_name,
+						pos = type(h.pos) == "table" and { x = round2(h.pos.x), y = round2(h.pos.y) } or nil,
+					}, g)
+				end
+			elseif (not prev_dead) and is_dead then
+				M.tracker.hero_dead_state[hid] = true
+				M.tracker.hero_low_hp_alerted[hid] = nil
+				hero_just_died = { hero_id = hid, template_name = h.template_name }
+				push_event("hero_died", {
+					hero_id = hid,
+					template_name = h.template_name,
+					pos = type(h.pos) == "table" and { x = round2(h.pos.x), y = round2(h.pos.y) } or nil,
+				}, g)
+			elseif prev_dead and (not is_dead) then
+				M.tracker.hero_dead_state[hid] = false
+				M.tracker.hero_low_hp_alerted[hid] = nil
+				push_event("hero_revived", { hero_id = hid, template_name = h.template_name }, g)
+			end
+
+			if (not is_dead) and low_hp_thresh > 0 then
+				local hp = finite_num(h.health.hp)
+				local hp_max = finite_num(h.health.hp_max)
+				if hp ~= nil and hp_max ~= nil and hp_max > 0 then
+					local ratio = hp / hp_max
+					if ratio <= low_hp_thresh then
+						if not M.tracker.hero_low_hp_alerted[hid] then
+							M.tracker.hero_low_hp_alerted[hid] = true
+							if not hero_low_hp_hit then
+								hero_low_hp_hit = {
+									hero_id = hid,
+									template_name = h.template_name,
+									hp = round2(hp),
+									hp_max = round2(hp_max),
+									hp_ratio = round2(ratio),
+								}
+							end
+						end
+					elseif ratio >= math.min(1.0, low_hp_thresh + 0.1) then
+						M.tracker.hero_low_hp_alerted[hid] = nil
+					end
+				end
+			end
+		end
+	end
+
+	-- Re-arm gold_threshold once gold drops below threshold
+	local cur_gold = finite_num(store.player_gold) or 0
+	local gold_thresh = finite_num(M.auto_pause.gold_threshold) or 0
+	if gold_thresh > 0 and cur_gold < gold_thresh then
+		M.tracker.gold_threshold_armed = true
+	end
+
+	-- Evaluate auto-pause triggers only when enabled and currently unpaused
+	if not M.auto_pause.enabled then
+		return
+	end
+	if store.paused == true then
 		M.tracker.was_paused = true
 		return
 	end
@@ -875,16 +1171,24 @@ local function evaluate_auto_pause(g)
 	local trigger_detail = nil
 
 	-- 1. wave_start
-	local cur_wave = finite_num(store.wave_group_number) or 0
-	if cur_wave > (M.tracker.last_wave_number or 0) then
-		M.tracker.last_wave_number = cur_wave
-		if M.auto_pause.wave_start then
-			trigger_reason = "wave_start"
-			trigger_detail = { wave = cur_wave }
-		end
+	if wave_just_started ~= nil and M.auto_pause.wave_start then
+		trigger_reason = "wave_start"
+		trigger_detail = { wave = wave_just_started }
 	end
 
-	-- 2 & 3. new_enemy_type & leak_danger
+	-- 2. hero_died
+	if not trigger_reason and hero_just_died ~= nil and M.auto_pause.hero_died then
+		trigger_reason = "hero_died"
+		trigger_detail = hero_just_died
+	end
+
+	-- 3. hero_low_hp
+	if not trigger_reason and hero_low_hp_hit ~= nil then
+		trigger_reason = "hero_low_hp"
+		trigger_detail = hero_low_hp_hit
+	end
+
+	-- 4 & 5. new_enemy_type & leak_danger
 	if not trigger_reason and (M.auto_pause.new_enemy_type or M.auto_pause.leak_danger) and type(store.entities) == "table" then
 		local path_db = safe_require("path_db")
 		local danger_nodes = finite_num(M.auto_pause.leak_danger_nodes) or 12
@@ -920,7 +1224,14 @@ local function evaluate_auto_pause(g)
 		end
 	end
 
-	-- 4. max_run_seconds (simulation clock tick_ts)
+	-- 6. gold_threshold (armed latch prevents infinite re-pause until gold drops below threshold or reconfigured)
+	if not trigger_reason and gold_thresh > 0 and M.tracker.gold_threshold_armed and cur_gold >= gold_thresh then
+		M.tracker.gold_threshold_armed = false
+		trigger_reason = "gold_threshold"
+		trigger_detail = { gold = cur_gold, threshold = gold_thresh }
+	end
+
+	-- 7. max_run_seconds (simulation clock tick_ts)
 	local max_run = finite_num(M.auto_pause.max_run_seconds) or 0
 	if not trigger_reason and max_run > 0 then
 		local elapsed = now_tick_ts - (M.tracker.run_start_tick_ts or now_tick_ts)
@@ -945,8 +1256,22 @@ local function evaluate_auto_pause(g)
 end
 
 -- ============================================================
--- Read-only & Pause Command Handlers (Phase 1A)
+-- Read-Only, Event & Pause Command Handlers
 -- ============================================================
+
+local function get_auto_pause_config_copy()
+	return {
+		enabled = M.auto_pause.enabled,
+		wave_start = M.auto_pause.wave_start,
+		new_enemy_type = M.auto_pause.new_enemy_type,
+		leak_danger = M.auto_pause.leak_danger,
+		leak_danger_nodes = M.auto_pause.leak_danger_nodes,
+		max_run_seconds = M.auto_pause.max_run_seconds,
+		gold_threshold = M.auto_pause.gold_threshold,
+		hero_low_hp = M.auto_pause.hero_low_hp,
+		hero_died = M.auto_pause.hero_died,
+	}
+end
 
 local function handle_ping()
 	local ver = rawget(_G, "version")
@@ -983,15 +1308,9 @@ local function handle_get_state(params)
 		paused = (g and type(g.store) == "table" and g.store.paused == true) or false,
 		pause_menu_open = is_pause_menu_open(g),
 		notification_open = is_notification_open(g),
+		event_seq = M.event_log.next_seq - 1,
 		last_auto_pause = M.tracker.last_auto_pause,
-		auto_pause_config = {
-			enabled = M.auto_pause.enabled,
-			wave_start = M.auto_pause.wave_start,
-			new_enemy_type = M.auto_pause.new_enemy_type,
-			leak_danger = M.auto_pause.leak_danger,
-			leak_danger_nodes = M.auto_pause.leak_danger_nodes,
-			max_run_seconds = M.auto_pause.max_run_seconds,
-		},
+		auto_pause_config = get_auto_pause_config_copy(),
 	}
 
 	if g and type(g.store) == "table" then
@@ -1010,7 +1329,7 @@ local function handle_get_state(params)
 			tick = finite_num(store.tick) or 0,
 			tick_ts = round2(store.tick_ts) or 0,
 			tick_length = finite_num(store.tick_length),
-			game_outcome = store.game_outcome,
+			game_outcome = serialize_game_outcome(store.game_outcome),
 		}
 		data.towers = collect_towers(store)
 		data.heroes = collect_heroes(g)
@@ -1023,6 +1342,36 @@ local function handle_get_state(params)
 	end
 
 	return { ok = true, data = data }
+end
+
+local function handle_get_events(params)
+	params = type(params) == "table" and params or {}
+	local since_seq = finite_num(params.since_seq) or 0
+	local limit = finite_num(params.limit) or 100
+	if limit < 1 then
+		limit = 1
+	elseif limit > EVENT_LOG_CAPACITY then
+		limit = EVENT_LOG_CAPACITY
+	end
+
+	local out = {}
+	for _, ev in ipairs(M.event_log.items) do
+		if ev.seq > since_seq then
+			table.insert(out, ev)
+			if #out >= limit then
+				break
+			end
+		end
+	end
+
+	return {
+		ok = true,
+		data = {
+			events = out,
+			last_seq = M.event_log.next_seq - 1,
+			dropped = M.event_log.dropped,
+		},
+	}
 end
 
 local function handle_set_paused(params)
@@ -1063,7 +1412,7 @@ local function handle_configure_auto_pause(params)
 	if type(params) ~= "table" then
 		return err_resp("INVALID_PARAMS", "Params must be a JSON object")
 	end
-	local bool_fields = { "enabled", "wave_start", "new_enemy_type", "leak_danger" }
+	local bool_fields = { "enabled", "wave_start", "new_enemy_type", "leak_danger", "hero_died" }
 	for _, k in ipairs(bool_fields) do
 		if params[k] ~= nil then
 			if type(params[k]) ~= "boolean" then
@@ -1086,6 +1435,22 @@ local function handle_configure_auto_pause(params)
 		end
 		M.auto_pause.max_run_seconds = v
 	end
+	if params.gold_threshold ~= nil then
+		local v = finite_num(params.gold_threshold)
+		if not v or v < 0 then
+			return err_resp("INVALID_PARAMS", "Field 'gold_threshold' must be a non-negative number")
+		end
+		M.auto_pause.gold_threshold = v
+		M.tracker.gold_threshold_armed = true
+	end
+	if params.hero_low_hp ~= nil then
+		local v = finite_num(params.hero_low_hp)
+		if not v or v < 0 or v >= 1 then
+			return err_resp("INVALID_PARAMS", "Field 'hero_low_hp' must be in [0, 1)")
+		end
+		M.auto_pause.hero_low_hp = v
+		M.tracker.hero_low_hp_alerted = {}
+	end
 	if params.clear_last == true then
 		M.tracker.last_auto_pause = nil
 	end
@@ -1100,20 +1465,13 @@ local function handle_configure_auto_pause(params)
 	return {
 		ok = true,
 		data = {
-			auto_pause_config = {
-				enabled = M.auto_pause.enabled,
-				wave_start = M.auto_pause.wave_start,
-				new_enemy_type = M.auto_pause.new_enemy_type,
-				leak_danger = M.auto_pause.leak_danger,
-				leak_danger_nodes = M.auto_pause.leak_danger_nodes,
-				max_run_seconds = M.auto_pause.max_run_seconds,
-			},
+			auto_pause_config = get_auto_pause_config_copy(),
 		},
 	}
 end
 
 -- ============================================================
--- Native "Front-Door" Write Command Handlers (Phase 1B)
+-- Native "Front-Door" Write Command Handlers
 -- ============================================================
 
 local function get_tower_menu_items(e)
@@ -1406,7 +1764,6 @@ local function handle_buy_tower_power(params)
 		})
 	end
 
-	-- Mirror exact native flow from TowerMenu.button_callback (game_gui.lua L5518-5554)
 	p.level = cur_level + 1
 	p.changed = true
 	store.player_gold = gold_before - cost
@@ -1505,7 +1862,6 @@ local function handle_set_rally_point(params)
 		return err_resp("NOT_A_BARRACK", "Target tower does not support rally points")
 	end
 
-	-- Mirror exact native validation from PickView.on_down (game_gui.lua L4972-4976)
 	local ox = (type(e.tower.range_offset) == "table" and finite_num(e.tower.range_offset.x)) or 0
 	local oy = (type(e.tower.range_offset) == "table" and finite_num(e.tower.range_offset.y)) or 0
 	local center = make_vec((e.pos and e.pos.x or 0) + ox, (e.pos and e.pos.y or 0) + oy)
@@ -1517,7 +1873,6 @@ local function handle_set_rally_point(params)
 		if type(U) == "table" and type(U.is_inside_ellipse) == "function" then
 			inside = U.is_inside_ellipse(pt, center, rally_range)
 		else
-			-- Fallback ellipse check with KR3 standard 0.7 vertical aspect
 			local dx = wx - center.x
 			local dy = (wy - center.y) / 0.7
 			inside = (dx * dx + dy * dy) <= (rally_range * rally_range)
@@ -1599,7 +1954,6 @@ local function handle_move_hero(params)
 		return err_resp("INVALID_TARGET", "Hero entity lacks nav_rally component")
 	end
 
-	-- Mirror exact native validation from PickView.on_down (game_gui.lua L4993-5004)
 	local P = safe_require("path_db")
 	local GR = safe_require("grid_db")
 	local nf_rally = rawget(_G, "NF_RALLY")
@@ -1707,7 +2061,6 @@ local function handle_cast_ability(params)
 		end
 	end
 
-	-- Mirror exact native terrain checks from PickView.on_down (game_gui.lua L5023-5058)
 	local store = g.store
 	local P = safe_require("path_db")
 	local GR = safe_require("grid_db")
@@ -1816,8 +2169,9 @@ local function handle_send_next_wave()
 		return (finite_num(store.wave_group_number) or 0) > wave_before
 	end)
 	local wave_after = finite_num(store.wave_group_number) or 0
-	if wave_after > wave_before and store.paused then
+	if wave_after > wave_before then
 		M.tracker.last_wave_number = wave_after
+		push_event("wave_start", { wave = wave_after, gold = finite_num(store.player_gold) or 0, called_early = true }, g)
 	end
 
 	return {
@@ -1844,7 +2198,6 @@ local function handle_restart_level()
 		return err_resp("RESTART_UNAVAILABLE", "game_gui:restart_game() is not available")
 	end
 
-	-- Defer execution until next update() frame so {"ok": true} flushes over TCP cleanly first.
 	M.pending_restart = true
 	return {
 		ok = true,
@@ -1860,6 +2213,7 @@ end
 local COMMANDS = {
 	ping = handle_ping,
 	get_state = handle_get_state,
+	get_events = handle_get_events,
 	set_paused = handle_set_paused,
 	configure_auto_pause = handle_configure_auto_pause,
 	build_tower = handle_build_tower,
@@ -2046,7 +2400,7 @@ local function execute_pending_restart()
 end
 
 function M:init()
-	-- Idempotent: keep existing bound server socket & live clients across level reloads/restarts
+	register_battle_signals()
 	if self.initialized and self.server then
 		return true
 	end
@@ -2083,7 +2437,7 @@ function M:init()
 end
 
 function M:game_init()
-	-- Re-entered on every game:init() and game:restart(). Never re-binds socket or drops clients.
+	register_battle_signals()
 	local ok, err = pcall(M.reset_tracker, "game_init")
 	if not ok then
 		log_msg("error", "game_init error: %s", tostring(err))
@@ -2095,13 +2449,14 @@ function M:update(dt)
 		if not self.initialized then
 			self:init()
 		end
+		register_battle_signals()
 		if self.pending_restart then
 			execute_pending_restart()
 			return
 		end
 		local g = get_live_game()
 		sync_battle_tracker(g)
-		evaluate_auto_pause(g)
+		poll_events_and_auto_pause(g)
 		accept_clients()
 		poll_clients()
 	end)

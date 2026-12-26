@@ -173,6 +173,9 @@ class KRBridgeClient:
     def get_state(self, allow_wave_peek: bool = False) -> dict[str, Any]:
         return self.request("get_state", {"allow_wave_peek": bool(allow_wave_peek)})
 
+    def get_events(self, since_seq: int = 0, limit: int = 100) -> dict[str, Any]:
+        return self.request("get_events", {"since_seq": int(since_seq), "limit": int(limit)})
+
     def set_paused(self, paused: bool) -> dict[str, Any]:
         return self.request("set_paused", {"paused": bool(paused)})
 
@@ -185,6 +188,9 @@ class KRBridgeClient:
         leak_danger: bool | None = None,
         leak_danger_nodes: float | None = None,
         max_run_seconds: float | None = None,
+        gold_threshold: float | None = None,
+        hero_low_hp: float | None = None,
+        hero_died: bool | None = None,
         clear_last: bool = False,
     ) -> dict[str, Any]:
         params: dict[str, Any] = {}
@@ -200,6 +206,12 @@ class KRBridgeClient:
             params["leak_danger_nodes"] = float(leak_danger_nodes)
         if max_run_seconds is not None:
             params["max_run_seconds"] = float(max_run_seconds)
+        if gold_threshold is not None:
+            params["gold_threshold"] = float(gold_threshold)
+        if hero_low_hp is not None:
+            params["hero_low_hp"] = float(hero_low_hp)
+        if hero_died is not None:
+            params["hero_died"] = bool(hero_died)
         if clear_last:
             params["clear_last"] = True
         return self.request("configure_auto_pause", params)

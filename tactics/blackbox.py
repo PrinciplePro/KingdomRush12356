@@ -1,0 +1,278 @@
+"""Per-run blackbox recorder and deterministic post-battle failure/leak attribution.
+
+All outputs are written to a configurable `data_dir` (default: `<repo>/runs/`, gitignored)
+and NEVER touch Kingdom Rush save files.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+DEFAULT_RUNS_DIR = Path(__file__).resolve().parent.parent / "runs"
+
+
+class BlackboxRecorder:
+    """Records actions, Lua telemetry events, observed enemies, and generates hard-fact attribution."""
+
+    def __init__(
+        self,
+        *,
+        game_id: str = "kr3",
+        level_idx: int = 0,
+        level_mode: int = 1,
+        level_difficulty: int = 2,
+        data_dir: Path | str | None = None,
+    ) -> None:
+        self.game_id = str(game_id)
+        self.level_idx = int(level_idx)
+        self.level_mode = int(level_mode)
+        self.level_difficulty = int(level_difficulty)
+        self.data_dir = Path(data_dir) if data_dir is not None else DEFAULT_RUNS_DIR
+        self.started_at = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+        self.observed_enemies: dict[str, dict[str, Any]] = {}
+        self.events: list[dict[str, Any]] = []
+        self._seen_event_seqs: set[int] = set()
+        self.actions: list[dict[str, Any]] = []
+        self.outcome: dict[str, Any] | None = None
+        self.last_battle_meta: dict[str, Any] = {}
+
+    def record_state(self, state: dict[str, Any]) -> None:
+        if state.get("game"):
+            self.game_id = str(state["game"])
+        battle = state.get("battle")
+        if isinstance(battle, dict):
+            if battle.get("level_idx") is not None:
+                self.level_idx = int(battle["level_idx"])
+            if battle.get("level_mode") is not None:
+                self.level_mode = int(battle["level_mode"])
+            if battle.get("level_difficulty") is not None:
+                self.level_difficulty = int(battle["level_difficulty"])
+            self.last_battle_meta = {
+                "wave_group_number": battle.get("wave_group_number", 0),
+                "wave_group_total": battle.get("wave_group_total", 0),
+                "lives": battle.get("lives", 0),
+                "gold": battle.get("gold", 0),
+                "tick": battle.get("tick", 0),
+                "tick_ts": battle.get("tick_ts", 0),
+            }
+            if battle.get("game_outcome") is not None:
+                self.outcome = battle["game_outcome"]
+
+        cur_wave = int((battle or {}).get("wave_group_number") or 0)
+        for e in state.get("enemies") or []:
+            tname = e.get("template_name")
+            if not isinstance(tname, str) or not tname:
+                continue
+            prev = self.observed_enemies.get(tname)
+            if prev is None:
+                self.observed_enemies[tname] = {
+                    "hp_max": e.get("hp_max"),
+                    "armor": float(e.get("armor") or 0.0),
+                    "magic_armor": float(e.get("magic_armor") or 0.0),
+                    "flying": bool(e.get("flying")),
+                    "lives_cost": int(e.get("lives_cost") or 1),
+                    "first_seen_wave": cur_wave,
+                }
+            else:
+                if e.get("hp_max") and (prev.get("hp_max") is None or e["hp_max"] > prev["hp_max"]):
+                    prev["hp_max"] = e["hp_max"]
+                prev["armor"] = max(prev["armor"], float(e.get("armor") or 0.0))
+                prev["magic_armor"] = max(prev["magic_armor"], float(e.get("magic_armor") or 0.0))
+                prev["flying"] = prev["flying"] or bool(e.get("flying"))
+                prev["lives_cost"] = max(prev["lives_cost"], int(e.get("lives_cost") or 1))
+
+    def record_events(self, events: list[dict[str, Any]]) -> int:
+        added = 0
+        for ev in events:
+            seq = ev.get("seq")
+            if isinstance(seq, int):
+                if seq in self._seen_event_seqs:
+                    continue
+                self._seen_event_seqs.add(seq)
+            self.events.append(ev)
+            added += 1
+            if ev.get("type") == "game_outcome":
+                data = ev.get("data") or {}
+                if isinstance(data.get("outcome"), dict):
+                    self.outcome = data["outcome"]
+        return added
+
+    def record_action(
+        self,
+        cmd: str,
+        params: dict[str, Any] | None,
+        *,
+        ok: bool,
+        wave: int | None = None,
+        tick: int | None = None,
+        error_code: str | None = None,
+    ) -> None:
+        self.actions.append(
+            {
+                "cmd": cmd,
+                "params": params or {},
+                "ok": bool(ok),
+                "wave": wave if wave is not None else self.last_battle_meta.get("wave_group_number", 0),
+                "tick": tick if tick is not None else self.last_battle_meta.get("tick", 0),
+                "error_code": error_code,
+            }
+        )
+
+    def analyze(self) -> dict[str, Any]:
+        """Produce deterministic, hard-fact post-battle attribution."""
+        leaks: list[dict[str, Any]] = []
+        hero_deaths: list[dict[str, Any]] = []
+        leaks_by_wave: dict[str, int] = {}
+        leaks_by_path: dict[str, int] = {}
+        leaks_by_enemy: dict[str, dict[str, Any]] = {}
+
+        total_lives_lost = 0
+        leaks_with_idle_gold = 0
+        max_idle_gold_at_leak = 0
+        leaks_with_unused_abilities = 0
+        root_causes: list[str] = []
+
+        def add_cause(tag: str) -> None:
+            if tag not in root_causes:
+                root_causes.append(tag)
+
+        for ev in self.events:
+            etype = ev.get("type")
+            d = ev.get("data") or {}
+            wave = int(ev.get("wave") or 0)
+            if etype == "enemy_leaked":
+                lives_cost = int(d.get("lives_cost") or 1)
+                total_lives_lost += lives_cost
+                tname = str(d.get("template_name") or "unknown")
+                pi = d.get("path_index")
+                armor = float(d.get("armor") or 0.0)
+                magic_armor = float(d.get("magic_armor") or 0.0)
+                flying = bool(d.get("flying"))
+                idle_gold = int(d.get("idle_gold") or 0)
+                ready_abilities = list(d.get("ready_abilities") or [])
+
+                leak_entry = {
+                    "wave": wave,
+                    "tick": ev.get("tick", 0),
+                    "path_index": pi,
+                    "template_name": tname,
+                    "lives_cost": lives_cost,
+                    "armor": armor,
+                    "magic_armor": magic_armor,
+                    "flying": flying,
+                    "idle_gold": idle_gold,
+                    "ready_abilities": ready_abilities,
+                }
+                leaks.append(leak_entry)
+
+                wk = str(wave)
+                leaks_by_wave[wk] = leaks_by_wave.get(wk, 0) + lives_cost
+                pk = str(pi) if pi is not None else "unknown"
+                leaks_by_path[pk] = leaks_by_path.get(pk, 0) + lives_cost
+
+                eb = leaks_by_enemy.setdefault(
+                    tname,
+                    {
+                        "count": 0,
+                        "lives_lost": 0,
+                        "armor": armor,
+                        "magic_armor": magic_armor,
+                        "flying": flying,
+                        "waves": [],
+                    },
+                )
+                eb["count"] += 1
+                eb["lives_lost"] += lives_cost
+                if wave not in eb["waves"]:
+                    eb["waves"].append(wave)
+
+                if idle_gold >= 100:
+                    leaks_with_idle_gold += 1
+                if idle_gold > max_idle_gold_at_leak:
+                    max_idle_gold_at_leak = idle_gold
+                if ready_abilities:
+                    leaks_with_unused_abilities += 1
+
+                if lives_cost >= 5:
+                    add_cause("BOSS_MULTI_LIFE_LEAK")
+                if flying:
+                    add_cause("FLYING_LEAK")
+                if armor >= 0.4:
+                    add_cause("HIGH_ARMOR_LEAK")
+                if magic_armor >= 0.4:
+                    add_cause("HIGH_MAGIC_ARMOR_LEAK")
+                if idle_gold >= 100:
+                    add_cause("IDLE_GOLD_AT_LEAK")
+                if ready_abilities:
+                    add_cause("UNUSED_ABILITIES_AT_LEAK")
+
+            elif etype == "hero_died":
+                hero_deaths.append(
+                    {
+                        "wave": wave,
+                        "tick": ev.get("tick", 0),
+                        "hero_id": d.get("hero_id"),
+                        "template_name": d.get("template_name"),
+                    }
+                )
+                add_cause("HERO_DIED_DURING_BATTLE")
+
+        outcome_str = "in_progress"
+        stars = 0
+        lives_left = self.last_battle_meta.get("lives", 0)
+        if isinstance(self.outcome, dict):
+            if self.outcome.get("victory") is True:
+                outcome_str = "victory"
+                stars = int(self.outcome.get("stars") or 0)
+                lives_left = int(self.outcome.get("lives_left") or lives_left)
+            elif self.outcome.get("victory") is False or self.outcome.get("raw") == "defeat":
+                outcome_str = "defeat"
+                stars = 0
+                lives_left = 0
+
+        return {
+            "key": {
+                "game_id": self.game_id,
+                "level_idx": self.level_idx,
+                "level_mode": self.level_mode,
+                "level_difficulty": self.level_difficulty,
+            },
+            "started_at": self.started_at,
+            "outcome": outcome_str,
+            "stars": stars,
+            "lives_left": lives_left,
+            "total_lives_lost": total_lives_lost,
+            "total_leak_events": len(leaks),
+            "leak_events": leaks,
+            "leaks_by_wave": leaks_by_wave,
+            "leaks_by_path": leaks_by_path,
+            "leaks_by_enemy": leaks_by_enemy,
+            "hero_deaths": hero_deaths,
+            "resource_waste": {
+                "leaks_with_idle_gold_ge_100": leaks_with_idle_gold,
+                "max_idle_gold_at_leak": max_idle_gold_at_leak,
+                "leaks_with_unused_abilities": leaks_with_unused_abilities,
+            },
+            "root_causes": root_causes,
+            "observed_enemies": self.observed_enemies,
+        }
+
+    def save(self, filename: str | None = None) -> Path:
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        fname = filename or (
+            f"{self.game_id}_L{self.level_idx:02d}_m{self.level_mode}_d{self.level_difficulty}_{self.started_at}.json"
+        )
+        out_path = self.data_dir / fname
+        payload = {
+            "analysis": self.analyze(),
+            "actions": self.actions,
+            "events": self.events,
+        }
+        tmp_path = out_path.with_suffix(".json.tmp")
+        tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp_path.replace(out_path)
+        return out_path

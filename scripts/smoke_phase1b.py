@@ -113,10 +113,10 @@ def run_smoke(host: str, port: int, check_slot1_hash: bool = True) -> dict[str, 
         pong = client.ping()
         if pong.get("game") != "kr3":
             raise AssertionError(f"Expected game='kr3', got {pong.get('game')!r}")
-        if pong.get("bridge_version") != "0.2.0-phase1b":
+        if not str(pong.get("bridge_version", "")).startswith(("0.2.", "0.3.")):
             raise AssertionError(
                 f"Game is running bridge_version={pong.get('bridge_version')!r}; "
-                "relaunch Kingdom Rush Origins from Steam to load Phase 1B adapter!"
+                "relaunch Kingdom Rush Origins from Steam to load Phase 1B+ adapter!"
             )
         if pong.get("active_slot_idx") == 1:
             raise AssertionError("ABORT: active_slot_idx == 1 (user main save). Switch to Slot 3!")
