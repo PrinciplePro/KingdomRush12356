@@ -1,0 +1,111 @@
+# CONTEXT_MAP.md — Phase 0 Read-Only Reconnaissance
+
+> Verified strictly via local read-only inspection on 2026-12-26. Zero files modified in game install or save directories.
+
+---
+
+## 0. Installed Titles & Target Discrepancy (User Decision Required)
+
+| Title | Series ID | Steam AppID | Install Path | Engine |
+| :--- | :---: | :---: | :--- | :--- |
+| **Kingdom Rush Origins** *(mounted active workspace)* | **KR3** (1 hero) | `816340` (build `24662341`) | `D:\SteamLibrary\steamapps\common\Kingdom Rush Origins` | LÖVE 0.10.2 / LuaJIT 2.0.4 (x64) |
+| Kingdom Rush Vengeance | KR4 (1 hero) | `1367550` (build `22944017`) | `C:\Program Files (x86)\Steam\steamapps\common\Kingdom Rush Vengeance` | Native / non-Love2D |
+| Kingdom Rush 5: Alliance TD | KR5 (2 heroes) | `2849080` (build `22337238`) | `C:\Program Files (x86)\Steam\steamapps\common\Kingdom Rush Alliance` | Love2D |
+| *Kingdom Rush Frontiers* | *KR2 (1 hero)* | *Not installed* | *Not found in any Steam library (`C:`, `D:`, `E:`)* | — |
+
+- **Note**: Prompt referenced "单英雄作 KR2", whereas the active mounted workspace is **Kingdom Rush Origins (`kr3`, single-hero)**. Both share the same Ironhide Love2D `all/` + `krX/` ECS codebase. All facts below are empirically verified on `Kingdom Rush Origins` (`kr3-desktop-6.4.46`).
+
+---
+
+## 1. Engine & Packaging Fingerprint (`Kingdom Rush Origins`)
+
+- **Binary**: `Kingdom Rush Origins.exe` (`511,454,539` bytes), **x64 PE**, fused LÖVE archive.
+- **Runtime DLLs (all x64)**: `love.dll` (**LÖVE 0.10.2 "Super Toast"**), `lua51.dll` (**LuaJIT 2.0.4**, Lua 5.1 ABI), `SDL2.dll`, `steam_api.dll`, `khttps.dll`, `libcurl-x64.dll`, `OpenAL32.dll`, `mpg123.dll`.
+- **Embedded ZIP**: `1,714` entries (`_assets/`: 1,375; `kr3/`: 184; `all/`: 63; `lib/`: 45; `kr3-desktop/`: 25; `all-desktop/`: 16; 6 root `.lua` files).
+- **Lua Script Format**: **549 / 549 `.lua` files are unstripped LuaJIT 2.0.4 bytecode** (`\x1bLJ\x01`, flags `0x00`, `stripped=False`, **unencrypted**). Full chunk names, line info, local/upvalue names, and string constants are intact. LuaJIT seamlessly executes external plaintext `.lua` modules alongside internal bytecode.
+- **Globals (`main_globals.lua`, `version.lua`)**: `KR_GAME = "kr3"`, `KR_TARGET = "desktop"`, `KR_PLATFORM = "win"`, `version.identity = "kingdom_rush_origins"`, `version.string = "kr3-desktop-6.4.46"`, `version.build = "RELEASE"` (so global `DEBUG == nil`).
+
+---
+
+## 2. Zero-Destructive Mounting & Local IPC Feasibility
+
+### A. Native Release Hook (`-custom_script` + `LUA_PATH`) — 0 Bytes Touched in Game Dir
+- `all/main_utils.lua` (`parse_args`, L46): Parses CLI flag **`-custom_script <module>`** into `main.params.custom_script` (also supports `-windowed`, `-width`, `-height`, `-log_file`, `-log_level`, `-pause_on_switch`, `-level`, `-diff`, `-mode`, `-screen`).
+- `main.lua` (`<top>`, L108): Executes `package.path = package.path .. ";" .. table.concat(paths, ";")`, **preserving `LUA_PATH`** from the process environment at highest priority in Lua's standard loader.
+- `main.lua` (`love.load`, L401–404 — **unconditional in RELEASE build**):
+  ```lua
+  if main.params.custom_script then
+      log.error("---- LOADING CUSTOM SCRIPT %s ----", main.params.custom_script)
+      require(main.params.custom_script)
+      if custom_script and custom_script.init then custom_script:init() end
+  end
+  ```
+- `main.lua` (`love.update`, L426–428 — **unconditional in RELEASE build**): Calls `custom_script:update(dt)` every frame (even while battle simulation is paused!).
+- `all/game.lua` (`init_debug`, L271–272 — called unconditionally in `game:init()` and `game:restart()`): Calls `custom_script:game_init()`.
+- **Steam DRM Gotcha**: `all-desktop/platform_services_steam.lua` (`init`, P#3 & `restart_app_if_necessary`, P#35 L658–671) calls `SteamAPI_RestartAppIfNecessary(816340)` when `DEBUG == nil`. Direct CLI invocation outside Steam can trigger Steam relaunch and drop args.
+  - **Recommended Zero-Modification Launch**: Set Steam Launch Options for AppID `816340` to set `LUA_PATH` and pass `-custom_script kr_ai_bridge -windowed` (e.g., via `%command%` wrapper), keeping the game directory 100% untouched.
+  - **Fallback**: `boot.lua` L204 mounts `%APPDATA%\Kingdom Rush Origins\` (`appendidentity=false`, distinct from save dir `kingdom_rush_origins`) before `require("main")`.
+
+### B. Built-In IPC & JSON Runtime (No Extra DLLs Needed)
+- **LuaSocket**: Embedded in `love.dll` (`socket.core`, `socket.lua`, `socket.tcp`, `socket.bind`, `socket.select`, `ltn12`). Use non-blocking loopback server `socket.bind("127.0.0.1", port)` + `settimeout(0)` polled inside `custom_script:update(dt)`.
+- **JSON**: Built into archive as `lib/json.lua` (`require("json")` exposing `.encode` / `.decode`).
+- **FFI**: `luaopen_ffi` present in `lua51.dll` (unneeded for TCP/NDJSON, available if ever required).
+
+---
+
+## 3. Verified Read-Only State Map (Targeted Lua Symbols)
+
+### A. Main Loop, Screen Gate & Pause Control
+- **Live Singletons**: Globals `main` (`main.handler == director`), `director` (`all/director.lua`), `game` (`all/game.lua`); module singletons `require("storage")`, `require("path_db")`, `require("wave_db")`, `require("entity_db")`, `require("data.tower_menus_data")`.
+- **Screen Gate** (`kr3-desktop/data/director_data.lua`): `director.item_name` / `director.active_item`: `"game"` vs `"splash"`, `"slots"`, `"map"`, `"comic"`, `"credits"`, `"kr3_end"`.
+- **Battle Running Gate**: `director.active_item == game and game.store ~= nil and game.store.game_outcome == nil`. Victory/defeat sets `store.game_outcome` and emits `game-victory` / `game-defeat` (`all/systems.lua` P#5 L145–328).
+- **Pause / Step** (`lib/klove/simulation.lua` L79–95): `game.store.paused` (`boolean`) stops `simulation:do_tick()`; `game.store.step = true` advances 1 tick. UI pause modal lives in `game.game_gui.pauseview:show()` / `:hide()` (`all-desktop/game_gui.lua` L3238–3284).
+
+### B. Battle Basic State (`game.store`, verified in `all/systems.lua` P#3/P#5/P#8/P#9 & `game_gui.lua` P#173)
+- Metadata: `level_idx`, `level_mode` (`GAME_MODE_CAMPAIGN`/`HEROIC`/`IRON`/`ENDLESS`), `level_difficulty`
+- Economy & Progress: `lives`, `player_gold`, `player_score`, `gems_collected`
+- Waves & Clock: `wave_group_number`, `wave_group_total`, `waves_finished`, `next_wave_group_ready`, `last_wave_ts`, `tick`, `tick_ts`, `tick_length`, `paused`, `game_outcome`
+- Optional Wave Peek (`allow_wave_peek`): `wave_db:groups()`, `wave_db:get_group(i)`, `wave_db:groups_count()`, `wave_db:initial_gold()`, `wave_db:initial_lives()` (`all/wave_db.lua`).
+
+### C. Map, Entities, Heroes & Abilities
+- **Tower Holders & Towers** (`game.store.entities` where `e.tower ~= nil`):
+  - Core fields: `e.id`, `e.template_name`, `e.pos.{x,y}`, `e.tower.{holder_id, type, level, name, price, spent, refund_factor, can_be_sold, default_rally_pos, damage_factor, flip_x}`, `e.tower_holder` (present on empty/blocked slots, e.g., `blocked`, `unblock_price`), `e.barrack` (`rally_pos`, `rally_range`, `soldiers`, `max_soldiers`), `e.powers[k]` (`level`, `max_level`, `price_base`, `price_inc`, `changed`), `e.attacks`.
+  - **Dynamic Legal Options** (`TowerMenu.show`, `all-desktop/game_gui.lua` L5149–5253): Look up `tower_menus_data[e.tower.type][e.tower.level]`, filter out `action == "tw_upgrade"` entries whose `action_arg` is in `game.store.locked_towers`, check `can_be_sold` for `tw_sell`, and check `e.powers[k]` levels/prices.
+- **Paths & Waypoints** (`all/path_db.lua`): `path_db.paths`, `path_db:is_path_active(pi)`, `path_db:get_start_node(pi)`, `path_db:get_end_node(pi)`, `path_db:node_pos(pi, spi, ni)`, `path_db:nodes_to_goal(e.nav_path)`, `path_db:nodes_from_start(e.nav_path)`, `path_db:valid_node_nearby(x, y, factor, flags)`.
+- **Enemies** (`e.enemy ~= nil`): `e.id`, `e.template_name`, `e.pos.{x,y}`, `e.health.{hp, hp_max, dead, armor, magic_armor, raw_armor, raw_magic_armor, immune_to}`, `e.nav_path.{pi, spi, ni, dir}`, `e.motion.{speed, max_speed}`, `e.vis.flags` (`F_FLYING` etc.), plus `path_db:nodes_to_goal(e.nav_path)`.
+- **Heroes (`heroes: [...]`)**: `game.game_gui:list_heroes()` (`all-desktop/game_gui.lua` L1042–1058) and `game.store.main_hero`: `e.id`, `e.template_name`, `e.pos`, `e.health`, `e.hero.{level, xp, skills}`, `e.nav_rally.{pos, center}`.
+- **Abilities (`abilities: [...]`)** (`all-desktop/game_gui.lua` L1878–2103):
+  - `game_gui.power_1` (Thunderbolt), `game_gui.power_2` (Reinforcements), `game_gui.power_3` (Hero Spell / Ultimate).
+  - Status fields: `mode` (`"ready"`/`"cooldown"`/`"locked"`/`"selected"`/`"default"`), `is_disabled`, `start_ts`, `cooldown_time` (remaining = `max(0, cooldown_time - (store.ts - start_ts))`).
+
+---
+
+## 4. Verified Native "Front-Door" Write Entrypoints & Restart
+
+All actions validate battle gate, slot guard (`active_slot_idx ~= 1`), economy/cooldown/terrain legality, then invoke the exact native engine flow:
+
+| Action | Native Entrypoint / Mutation | Verified Source |
+| :--- | :--- | :--- |
+| **Build / Upgrade / Unblock Tower** | Validate against `tower_menus_data` + `locked_towers` + `player_gold >= price`, then set `e.tower.upgrade_to = template_name` + emit `tower-built`; `tower_upgrade` system spawns tower, deducts gold, updates `spent`. | `game_gui.lua` P#294 L5513; `systems.lua` P#17 L767–812 |
+| **Buy Tower Skill** | Validate `p = e.powers[name]`, `p.level < p.max_level`, `cost = (p.level == 0 and p.price_base or p.price_inc)`, `player_gold >= cost`; increment `p.level`, set `p.changed = true`, deduct `cost`, add to `e.tower.spent`, emit `tower-power-upgraded`. | `game_gui.lua` P#294 L5517–5556 |
+| **Sell Tower** | Validate `e.tower.can_be_sold`, set `e.tower.sell = true`; `tower_upgrade` system refunds gold & restores `tower_holder`. | `game_gui.lua` P#294 L5560–5562; `systems.lua` P#17 L713–765 |
+| **Set Barracks Rally** | Validate `is_inside_ellipse` (`rally_range`) + `path_db:valid_node_nearby` / terrain; set `e.barrack.rally_pos = v(wx, wy)` and `e.barrack.rally_new = true`. | `game_gui.lua` P#279 L4961–5095 (`GUI_MODE_RALLY_TOWER`) |
+| **Move Hero** | Validate destination via `nav_grid` / `valid_terrains_dest` / `find_waypoints`; set `hero.nav_rally.pos`, `.center`, `.new = true`. | `game_gui.lua` P#279 L4961–5095 (`GUI_MODE_RALLY_HERO`) |
+| **Cast Ability (1/2/3)** | Validate button ready (`mode ~= "cooldown"` / `"locked"` / not blocked) & terrain/target (`fn_can_power` / `cell_is` / `can_fire_fn`); call `power_1:fire(wx, wy)`, `power_2:fire(wx, wy)`, or `power_3:fire(wx, wy)`. | `game_gui.lua` P#122/124/126 L2003–2103 & P#279 |
+| **Call Next Wave Early** | Validate `store.next_wave_group_ready` & not `waves_finished`; set `store.send_next_wave = true`. | `game_gui.lua` P#153 L2429, P#310 L6135; `systems.lua` P#8 |
+| **Restart Level** | Call `game_gui:restart_game()` (stops/resumes audio, emits `game-restart`, calls `game:restart()` -> `custom_script:game_init()`). *Note: saves hero XP to active slot if not ephemeral, hence Slot 3 guard is mandatory.* | `game_gui.lua` P#85 L1412–1423; `game.lua` P#6 L187–208 |
+
+---
+
+## 5. Save Paths & Local Python / MCP Baseline
+
+- **Save Directory**: `C:\Users\Admin\AppData\Roaming\kingdom_rush_origins\`
+  - Existing files: `global.lua` (114 B), `settings.lua` (351 B), **`slot_1.lua` (9,898 B — USER MAIN SAVE, DO NOT TOUCH)**, `steam_autocloud.vdf` (52 B, Steam Cloud synced via `C:\Program Files (x86)\Steam\userdata\848297112\816340\remotecache.vdf`).
+  - `slot_2.lua` and `slot_3.lua` do not exist yet -> **reserve Slot 3 (`slot_3.lua`) for AI/dev**.
+  - Serialization: Plain Lua tables (`klua.persistence`, `all/storage_io_generic.lua`). Never write custom keys into save files.
+- **Python Baseline**:
+  - `py -0p` -> **`Python 3.15.2` x64** (`C:\Users\Admin\AppData\Local\Python\pythoncore-3.15-64\python.exe`, `pip 26.2.2`).
+  - Bare `python` resolves to broken `WindowsApps\python.exe` stub -> strictly forbidden.
+  - Global site-packages has `mcp 1.30.0` (`FastMCP` only).
+  - **PyPI `mcp` 2.x Compatibility Verified**: `mcp==2.4.1` (`mcp-2.4.1-py3-none-any.whl`, `requires_python >= 3.11`) + native `cp315-win_amd64` / `cp315-abi3` wheels verified available for `pydantic-core==2.50.5` and `cryptography==51.0.1`. Phase 1A will create `py -m venv .venv` and install `mcp>=2.0,<3` (`MCPServer`) inside `.venv`.
+- **Git Repo**: `D:\My Coding\KingdomRush12356` already initialized (`main...origin/main`, HEAD `1c15d2e Initial commit`).
