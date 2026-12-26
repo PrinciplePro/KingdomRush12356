@@ -75,9 +75,16 @@
 - **Paths & Waypoints** (`all/path_db.lua`): `path_db.paths`, `path_db:is_path_active(pi)`, `path_db:get_start_node(pi)`, `path_db:get_end_node(pi)`, `path_db:node_pos(pi, spi, ni)`, `path_db:nodes_to_goal(e.nav_path)`, `path_db:nodes_from_start(e.nav_path)`, `path_db:valid_node_nearby(x, y, factor, flags)`.
 - **Enemies** (`e.enemy ~= nil`): `e.id`, `e.template_name`, `e.pos.{x,y}`, `e.health.{hp, hp_max, dead, armor, magic_armor, raw_armor, raw_magic_armor, immune_to}`, `e.nav_path.{pi, spi, ni, dir}`, `e.motion.{speed, max_speed}`, `e.vis.flags` (`F_FLYING` etc.), plus `path_db:nodes_to_goal(e.nav_path)`.
 - **Heroes (`heroes: [...]`)**: `game.game_gui:list_heroes()` (`all-desktop/game_gui.lua` L1042–1058) and `game.store.main_hero`: `e.id`, `e.template_name`, `e.pos`, `e.health`, `e.hero.{level, xp, skills}`, `e.nav_rally.{pos, center}`.
-- **Abilities (`abilities: [...]`)** (`all-desktop/game_gui.lua` L1878–2103):
-  - `game_gui.power_1` (Thunderbolt), `game_gui.power_2` (Reinforcements), `game_gui.power_3` (Hero Spell / Ultimate).
-  - Status fields: `mode` (`"ready"`/`"cooldown"`/`"locked"`/`"selected"`/`"default"`), `is_disabled`, `start_ts`, `cooldown_time` (remaining = `max(0, cooldown_time - (store.ts - start_ts))`).
+- **Abilities (`abilities: [...]`)** (`all-desktop/game_gui.lua` L1878–2103 & L4961–5095):
+  - `game_gui.power_1` (Thunderbolt, `target_mode="point"`), `game_gui.power_2` (Reinforcements, `target_mode="point"`), `game_gui.power_3` (KR3 Hero Spell / Ultimate, `target_mode="point"` or `"point_or_global"` if `can_fire_fn == nil`).
+  - Status fields: `mode` (`"ready"`/`"cooldown"`/`"locked"`/`"selected"`/`"default"`), `:is_disabled()`, `start_ts`, `cooldown_time`, plus `usable` / `unusable_reason` (`HERO_ABSENT` / `HERO_DEAD` / `ABILITY_LOCKED` / `ABILITY_COOLDOWN` / `ABILITY_DISABLED`).
+- **Stage 1 vs Stage 2 Unlocks** (`kr3/data/levels/level01.lua`, `level01_data.lua`, `level02_data.lua`, verified live on Stage 1 Campaign):
+  - Stage 1 Campaign allows L2 tower upgrades (`tower_barrack_2` verified live), uses `manual_hero_insertion` (Eridan spawns at Wave 5), unlocks `power_2` at Wave 2, `power_1` at Wave 3, and `power_3` at Wave 6.
+  - Stage 2 Campaign has no tutorial script: Eridan, `power_1/2/3`, and L2 tower upgrades are all available at Wave 0.
+- **Wave Ready & Build Animation Quirks** (`all/systems.lua` P#8 L447; `all/templates.lua` L869–882; `all/scripts.lua` P#42):
+  - `store.next_wave_group_ready` stores the next wave group **table** (truthy when ready, `nil` when not).
+  - Building on an empty `tower_holder` spawns a `tower_build_*` (`type="build_animation"`, `build_duration=0.8s`) that deducts gold immediately on tick 1 and replaces itself with the completed L1 tower after 0.8s sim time.
+  - Calling `game.simulation:do_tick()` up to 2 ticks settles `tower_upgrade` (tick 1: mutate/deduct/queue, tick 2: flush `pending_inserts`/`pending_removals`) while keeping `store.paused == true` (zero auto-pause misfire).
 
 ---
 

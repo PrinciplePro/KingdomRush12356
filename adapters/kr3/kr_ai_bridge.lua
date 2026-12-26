@@ -1,6 +1,6 @@
 -- adapters/kr3/kr_ai_bridge.lua
--- Phase 1A: Read-only tactical state + safe pause/auto-pause NDJSON bridge for KR3 (Kingdom Rush Origins).
--- Loaded natively via `-custom_script kr_ai_bridge` + LUA_PATH without modifying the game install directory.
+-- Phase 1B: Read-only tactical state, safe pause/auto-pause, and 9 native "front-door" write actions
+-- for KR3 (Kingdom Rush Origins). Loaded via `-custom_script kr_ai_bridge` + LUA_PATH (0 bytes modified in game dir).
 
 local socket = require("socket")
 local json = require("json")
@@ -8,7 +8,7 @@ local bit = require("bit")
 
 local BRIDGE_HOST = "127.0.0.1"
 local BRIDGE_PORT = 18770
-local BRIDGE_VERSION = "0.1.0-phase1a"
+local BRIDGE_VERSION = "0.2.0-phase1b"
 local MAX_LINE_BYTES = 65536
 local MAX_CLIENTS = 4
 local MAX_COMMANDS_PER_FRAME = 16
@@ -21,6 +21,7 @@ local M = {
 	clients = {},
 	initialized = false,
 	last_error = nil,
+	pending_restart = false,
 	auto_pause = {
 		enabled = false,
 		wave_start = true,
@@ -84,6 +85,28 @@ local function list_contains(list, target)
 	return false
 end
 
+local function make_vec(x, y)
+	local V = safe_require("klua.vector")
+	if type(V) == "table" and type(V.v) == "function" then
+		return V.v(x, y)
+	end
+	return { x = x, y = y }
+end
+
+local function vec_dist(x1, y1, x2, y2)
+	local dx = x1 - x2
+	local dy = y1 - y2
+	return math.sqrt(dx * dx + dy * dy)
+end
+
+local function err_resp(code, message, detail)
+	local err = { code = code, message = message }
+	if detail ~= nil then
+		err.detail = detail
+	end
+	return { ok = false, error = err }
+end
+
 local function log_msg(level, fmt, ...)
 	local ok_fmt, msg = pcall(string.format, fmt, ...)
 	if not ok_fmt then
@@ -94,6 +117,20 @@ local function log_msg(level, fmt, ...)
 		pcall(log_mod[level], "[kr_ai_bridge] " .. msg)
 	else
 		print("[kr_ai_bridge][" .. tostring(level) .. "] " .. msg)
+	end
+end
+
+local function emit_signal(name, ...)
+	local sig = safe_require("hump.signal")
+	if type(sig) == "table" and type(sig.emit) == "function" then
+		pcall(sig.emit, name, ...)
+	end
+end
+
+local function queue_sound(name)
+	local S = safe_require("sound_db")
+	if type(S) == "table" and type(S.queue) == "function" then
+		pcall(S.queue, S, name)
 	end
 end
 
@@ -148,8 +185,21 @@ local function is_pause_menu_open(g)
 	return false
 end
 
--- Hard redline guard for all future gameplay write / restart operations (Phase 1B+)
-function M.assert_write_allowed()
+local function is_notification_open(g)
+	if not g or type(g.game_gui) ~= "table" then
+		return false
+	end
+	local nv = g.game_gui.notiview
+	if type(nv) == "table" then
+		return nv.hidden == false
+	end
+	return false
+end
+
+-- Hard redline guard for all gameplay write / restart operations.
+-- opts.allow_outcome=true permits restart_level from victory/defeat screens while still blocking Slot 1.
+function M.assert_write_allowed(opts)
+	opts = type(opts) == "table" and opts or {}
 	local slot_idx = get_active_slot_idx()
 	if slot_idx == 1 then
 		return false, "SLOT_1_PROTECTED", "Write blocked: active_slot_idx == 1 (user main save is protected; switch to Slot 3)"
@@ -158,10 +208,16 @@ function M.assert_write_allowed()
 		return false, "NO_ACTIVE_SLOT", "Write blocked: active_slot_idx is nil (select disposable Slot 3 first)"
 	end
 	local g = get_live_game()
-	if not is_in_active_battle(g) then
-		return false, "NOT_IN_BATTLE", "Write blocked: no active battle running"
+	if not g then
+		return false, "NOT_IN_BATTLE", "Write blocked: game screen is not active"
 	end
-	return true, nil, nil
+	if (not opts.allow_outcome) and (not is_in_active_battle(g)) then
+		return false, "NOT_IN_BATTLE", "Write blocked: no active battle running (game_outcome is set)"
+	end
+	if (not opts.allow_pause_menu) and is_pause_menu_open(g) then
+		return false, "PAUSE_MENU_OPEN", "Write blocked: native ESC pause menu is open"
+	end
+	return true, nil, nil, g
 end
 
 function M.reset_tracker(reason)
@@ -183,7 +239,7 @@ local function make_battle_key(store)
 		tostring(store.level_idx),
 		tostring(store.level_mode),
 		tostring(store.level_difficulty),
-		tostring(store.restarted or store.restart_count or 0)
+		tostring(store.restart_count or store.restarted or 0)
 	)
 end
 
@@ -205,13 +261,38 @@ local function sync_battle_tracker(g)
 	end
 end
 
+-- Runs up to max_ticks synchronous simulation ticks without toggling store.paused (so auto-pause never misfires).
+-- Used to settle deferred tower_upgrade / wave_spawn mutations immediately inside paused windows.
+local function pulse_sim_ticks(g, max_ticks, done_fn)
+	local sim = g.simulation
+	local store = g.store
+	if type(sim) ~= "table" or type(sim.do_tick) ~= "function" then
+		return 0, (done_fn == nil) or (done_fn() == true)
+	end
+	local ticks = 0
+	local dt = finite_num(store.tick_length) or (1 / 60)
+	while ticks < max_ticks do
+		if done_fn and done_fn() then
+			return ticks, true
+		end
+		store.dt = dt
+		store.ts = (finite_num(store.ts) or 0) + dt
+		sim:do_tick()
+		ticks = ticks + 1
+		if done_fn and done_fn() then
+			return ticks, true
+		end
+	end
+	return ticks, (done_fn == nil) or (done_fn() == true)
+end
+
 local function resolve_upgrade_price(entity_db, template_name)
 	if not entity_db or type(entity_db.get_template) ~= "function" then
-		return nil
+		return nil, template_name
 	end
 	local ok, tpl = pcall(entity_db.get_template, entity_db, template_name)
 	if not ok or type(tpl) ~= "table" then
-		return nil
+		return nil, template_name
 	end
 	if tpl.build_name then
 		local ok2, built = pcall(entity_db.get_template, entity_db, tpl.build_name)
@@ -225,129 +306,200 @@ local function resolve_upgrade_price(entity_db, template_name)
 	return nil, template_name
 end
 
-local function collect_towers(store)
+local function serialize_tower(e, store)
 	local tower_menus = safe_require("data.tower_menus_data")
 	local entity_db = safe_require("entity_db")
 	local locked_towers = store.locked_towers or {}
 	local gold = finite_num(store.player_gold) or 0
-	local towers = {}
 
-	if type(store.entities) ~= "table" then
-		return towers
-	end
+	local t = e.tower
+	local is_holder = (e.tower_holder ~= nil)
+	local constructing = (t.type == "build_animation")
+	local build_options = {}
+	local upgrade_options = {}
+	local power_options = {}
+	local can_rally = false
 
-	for _, e in pairs(store.entities) do
-		if type(e) == "table" and type(e.tower) == "table" then
-			local t = e.tower
-			local is_holder = (e.tower_holder ~= nil)
-			local build_options = {}
-			local upgrade_options = {}
-			local power_options = {}
-			local can_rally = false
-
-			if type(tower_menus) == "table" and t.type ~= nil and t.level ~= nil then
-				local by_type = tower_menus[t.type]
-				local menu_items = (type(by_type) == "table") and by_type[t.level] or nil
-				if type(menu_items) == "table" then
-					for _, item in ipairs(menu_items) do
-						if type(item) == "table" then
-							local act = item.action
-							local arg = item.action_arg
-							if act == "tw_upgrade" and type(arg) == "string" then
-								local is_locked = list_contains(locked_towers, arg)
-								local price, target_name = resolve_upgrade_price(entity_db, arg)
-								if not is_locked and target_name and target_name ~= arg then
-									is_locked = list_contains(locked_towers, target_name)
-								end
-								if not is_locked then
-									local opt = {
-										action = act,
-										template = arg,
-										target_template = target_name or arg,
-										price = price,
-										affordable = (price ~= nil and gold >= price) or false,
-										place = item.place,
-									}
-									if is_holder then
-										table.insert(build_options, opt)
-									else
-										table.insert(upgrade_options, opt)
-									end
-								end
-							elseif act == "tw_unblock" and type(arg) == "string" and e.tower_holder then
-								local price = finite_num(e.tower_holder.unblock_price)
-								table.insert(upgrade_options, {
-									action = act,
-									template = arg,
-									target_template = arg,
-									price = price,
-									affordable = (price ~= nil and gold >= price) or false,
-									place = item.place,
-								})
-							elseif act == "upgrade_power" and type(arg) == "string" and type(e.powers) == "table" then
-								local p = e.powers[arg]
-								if type(p) == "table" then
-									local lvl = finite_num(p.level) or 0
-									local max_lvl = finite_num(p.max_level) or 0
-									local maxed = (lvl >= max_lvl)
-									local price = nil
-									if not maxed then
-										price = (lvl == 0) and finite_num(p.price_base) or finite_num(p.price_inc)
-									end
-									table.insert(power_options, {
-										action = act,
-										power = arg,
-										level = lvl,
-										max_level = max_lvl,
-										maxed = maxed,
-										price = price,
-										affordable = (not maxed and price ~= nil and gold >= price) or false,
-										place = item.place,
-									})
-								end
-							elseif act == "tw_rally" then
-								can_rally = true
+	if type(tower_menus) == "table" and t.type ~= nil and t.level ~= nil then
+		local by_type = tower_menus[t.type]
+		local menu_items = (type(by_type) == "table") and by_type[t.level] or nil
+		if type(menu_items) == "table" then
+			for _, item in ipairs(menu_items) do
+				if type(item) == "table" then
+					local act = item.action
+					local arg = item.action_arg
+					if act == "tw_upgrade" and type(arg) == "string" then
+						local is_locked = list_contains(locked_towers, arg)
+						local price, target_name = resolve_upgrade_price(entity_db, arg)
+						if not is_locked and target_name and target_name ~= arg then
+							is_locked = list_contains(locked_towers, target_name)
+						end
+						if not is_locked then
+							local opt = {
+								action = act,
+								template = arg,
+								target_template = target_name or arg,
+								price = price,
+								affordable = (price ~= nil and gold >= price) or false,
+								place = item.place,
+							}
+							if is_holder then
+								table.insert(build_options, opt)
+							else
+								table.insert(upgrade_options, opt)
 							end
 						end
+					elseif act == "tw_unblock" and type(arg) == "string" and e.tower_holder then
+						local price = finite_num(e.tower_holder.unblock_price)
+						table.insert(upgrade_options, {
+							action = act,
+							template = arg,
+							target_template = arg,
+							price = price,
+							affordable = (price ~= nil and gold >= price) or false,
+							place = item.place,
+						})
+					elseif act == "upgrade_power" and type(arg) == "string" and type(e.powers) == "table" then
+						local p = e.powers[arg]
+						if type(p) == "table" then
+							local lvl = finite_num(p.level) or 0
+							local max_lvl = finite_num(p.max_level) or 0
+							local maxed = (lvl >= max_lvl)
+							local price = nil
+							if not maxed then
+								price = (lvl == 0) and finite_num(p.price_base) or finite_num(p.price_inc)
+							end
+							table.insert(power_options, {
+								action = act,
+								power = arg,
+								level = lvl,
+								max_level = max_lvl,
+								maxed = maxed,
+								price = price,
+								affordable = (not maxed and price ~= nil and gold >= price) or false,
+								place = item.place,
+							})
+						end
+					elseif act == "tw_rally" then
+						can_rally = true
 					end
 				end
 			end
-
-			local rally_pos = nil
-			if type(e.barrack) == "table" and type(e.barrack.rally_pos) == "table" then
-				rally_pos = { x = round2(e.barrack.rally_pos.x), y = round2(e.barrack.rally_pos.y) }
-			elseif type(t.default_rally_pos) == "table" then
-				rally_pos = { x = round2(t.default_rally_pos.x), y = round2(t.default_rally_pos.y) }
-			end
-
-			local tower_entry = {
-				id = e.id,
-				holder_id = t.holder_id,
-				template_name = e.template_name,
-				type = t.type,
-				level = finite_num(t.level),
-				is_holder = is_holder,
-				blocked = (is_holder and e.tower_holder.blocked == true) or false,
-				pos = type(e.pos) == "table" and { x = round2(e.pos.x), y = round2(e.pos.y) } or nil,
-				spent = finite_num(t.spent) or 0,
-				can_be_sold = (t.can_be_sold == true),
-				can_rally = can_rally or (e.barrack ~= nil),
-				rally_pos = rally_pos,
-				build_options = build_options,
-				upgrade_options = upgrade_options,
-				power_options = power_options,
-			}
-			table.insert(towers, tower_entry)
 		end
 	end
 
+	local rally_pos = nil
+	if type(e.barrack) == "table" and type(e.barrack.rally_pos) == "table" then
+		rally_pos = { x = round2(e.barrack.rally_pos.x), y = round2(e.barrack.rally_pos.y) }
+	elseif type(t.default_rally_pos) == "table" then
+		rally_pos = { x = round2(t.default_rally_pos.x), y = round2(t.default_rally_pos.y) }
+	end
+
+	local rally_range = nil
+	if type(e.barrack) == "table" then
+		rally_range = finite_num(e.barrack.rally_range)
+	end
+
+	return {
+		id = e.id,
+		holder_id = t.holder_id,
+		template_name = e.template_name,
+		type = t.type,
+		level = finite_num(t.level),
+		is_holder = is_holder,
+		constructing = constructing,
+		build_name = constructing and e.build_name or nil,
+		blocked = (is_holder and e.tower_holder.blocked == true) or false,
+		pos = type(e.pos) == "table" and { x = round2(e.pos.x), y = round2(e.pos.y) } or nil,
+		spent = finite_num(t.spent) or 0,
+		can_be_sold = (t.can_be_sold == true),
+		can_rally = can_rally or (e.barrack ~= nil),
+		rally_range = rally_range,
+		rally_pos = rally_pos,
+		build_options = build_options,
+		upgrade_options = upgrade_options,
+		power_options = power_options,
+	}
+end
+
+local function collect_towers(store)
+	local towers = {}
+	if type(store.entities) ~= "table" then
+		return towers
+	end
+	for _, e in pairs(store.entities) do
+		if type(e) == "table" and type(e.tower) == "table" then
+			table.insert(towers, serialize_tower(e, store))
+		end
+	end
 	table.sort(towers, function(a, b)
 		return (tonumber(a.holder_id) or tonumber(a.id) or 0) < (tonumber(b.holder_id) or tonumber(b.id) or 0)
 	end)
 	return towers
 end
 
-local function collect_heroes(g)
+local function find_tower_entity(store, params)
+	if type(store.entities) ~= "table" then
+		return nil
+	end
+	if params.tower_id ~= nil then
+		local e = store.entities[params.tower_id]
+		if type(e) == "table" and type(e.tower) == "table" then
+			return e
+		end
+		-- Fallback numeric/string coercion lookup
+		local num_id = tonumber(params.tower_id)
+		if num_id ~= nil then
+			e = store.entities[num_id]
+			if type(e) == "table" and type(e.tower) == "table" then
+				return e
+			end
+		end
+		return nil
+	end
+	if params.holder_id ~= nil then
+		local target_str = tostring(params.holder_id)
+		for _, e in pairs(store.entities) do
+			if type(e) == "table" and type(e.tower) == "table" and e.tower.holder_id ~= nil then
+				if tostring(e.tower.holder_id) == target_str then
+					return e
+				end
+			end
+		end
+	end
+	return nil
+end
+
+local function find_replacement_tower(store, holder_id, old_x, old_y)
+	if type(store.entities) ~= "table" then
+		return nil
+	end
+	if holder_id ~= nil then
+		local target_str = tostring(holder_id)
+		for _, e in pairs(store.entities) do
+			if type(e) == "table" and type(e.tower) == "table" and e.tower.holder_id ~= nil then
+				if tostring(e.tower.holder_id) == target_str then
+					return e
+				end
+			end
+		end
+	end
+	if old_x and old_y then
+		local best, best_d = nil, 1e9
+		for _, e in pairs(store.entities) do
+			if type(e) == "table" and type(e.tower) == "table" and type(e.pos) == "table" then
+				local d = vec_dist(e.pos.x, e.pos.y, old_x, old_y)
+				if d < best_d and d < 5 then
+					best, best_d = e, d
+				end
+			end
+		end
+		return best
+	end
+	return nil
+end
+
+local function collect_hero_entities(g)
 	local store = g.store
 	local hero_entities = {}
 	local seen = {}
@@ -372,7 +524,31 @@ local function collect_heroes(g)
 			end
 		end
 	end
+	return hero_entities
+end
 
+local function get_primary_gui_hero(g)
+	if type(g.game_gui) == "table" and type(g.game_gui.heroes) == "table" then
+		if type(g.game_gui.heroes[1]) ~= "table" then
+			return nil
+		end
+		local hid = g.game_gui.heroes[1].hero_id
+		if hid ~= nil and type(g.game_gui.entity_by_id) == "function" then
+			local ok, he = pcall(g.game_gui.entity_by_id, g.game_gui, hid)
+			if ok and type(he) == "table" then
+				return he
+			end
+		elseif hid ~= nil and type(g.store.entities) == "table" then
+			return g.store.entities[hid]
+		end
+		return nil
+	end
+	local list = collect_hero_entities(g)
+	return list[1]
+end
+
+local function collect_heroes(g)
+	local hero_entities = collect_hero_entities(g)
 	local heroes = {}
 	for _, h in ipairs(hero_entities) do
 		local skills = {}
@@ -382,6 +558,7 @@ local function collect_heroes(g)
 					table.insert(skills, {
 						name = tostring(sname),
 						level = finite_num(sdata.level) or 0,
+						controller_name = type(sdata.controller_name) == "string" and sdata.controller_name or nil,
 					})
 				end
 			end
@@ -411,47 +588,103 @@ local function collect_heroes(g)
 	return heroes
 end
 
-local function collect_abilities(g)
-	local abilities = {}
+local ABILITY_SPECS = {
+	{ slot = 1, key = "power_1", id = "power_1", kind = "spell" },
+	{ slot = 2, key = "power_2", id = "power_2", kind = "reinforcements" },
+	{ slot = 3, key = "power_3", id = "power_3", kind = "hero_ultimate" },
+}
+
+local function inspect_ability(g, spec)
 	if type(g.game_gui) ~= "table" then
-		return abilities
+		return nil, nil
+	end
+	local btn = g.game_gui[spec.key]
+	if type(btn) ~= "table" then
+		return nil, nil
 	end
 	local store = g.store
 	local now_ts = finite_num(store.ts) or finite_num(store.tick_ts) or 0
-	local specs = {
-		{ slot = 1, key = "power_1", id = "power_1", kind = "spell" },
-		{ slot = 2, key = "power_2", id = "power_2", kind = "reinforcements" },
-		{ slot = 3, key = "power_3", id = "power_3", kind = "hero_ultimate" },
-	}
-	for _, spec in ipairs(specs) do
-		local btn = g.game_gui[spec.key]
-		if type(btn) == "table" then
-			local mode = tostring(btn.mode or "unknown")
-			local disabled = false
-			if type(btn.is_disabled) == "function" then
-				local ok, res = pcall(btn.is_disabled, btn)
-				if ok then
-					disabled = (res == true)
+	local mode = tostring(btn.mode or "unknown")
+	local disabled = false
+	if type(btn.is_disabled) == "function" then
+		local ok, res = pcall(btn.is_disabled, btn)
+		if ok then
+			disabled = (res == true)
+		end
+	end
+	local cd_total = finite_num(btn.cooldown_time) or 0
+	local cd_rem = 0
+	if mode == "cooldown" and btn.start_ts ~= nil then
+		cd_rem = math.max(0, cd_total - (now_ts - (finite_num(btn.start_ts) or 0)))
+	elseif mode == "locked" then
+		cd_rem = nil
+	end
+
+	local target_mode = "point"
+	local controller_name = nil
+	local unusable_reason = nil
+
+	if mode == "locked" then
+		unusable_reason = "ABILITY_LOCKED"
+	elseif mode == "cooldown" then
+		unusable_reason = "ABILITY_COOLDOWN"
+	elseif disabled or not (mode == "default" or mode == "ready" or mode == "selected" or mode == "highlighted") then
+		unusable_reason = "ABILITY_DISABLED"
+	end
+
+	if spec.slot == 3 then
+		local he = get_primary_gui_hero(g)
+		if not he then
+			if not unusable_reason then
+				unusable_reason = "HERO_ABSENT"
+			end
+		else
+			local ult = type(he.hero) == "table" and type(he.hero.skills) == "table" and he.hero.skills.ultimate or nil
+			if type(ult) == "table" and type(ult.controller_name) == "string" then
+				controller_name = ult.controller_name
+				local entity_db = safe_require("entity_db")
+				if entity_db and type(entity_db.get_template) == "function" then
+					local ok_t, ut = pcall(entity_db.get_template, entity_db, controller_name)
+					if ok_t and type(ut) == "table" and ut.can_fire_fn == nil then
+						target_mode = "point_or_global"
+					end
 				end
 			end
-			local cd_total = finite_num(btn.cooldown_time) or 0
-			local cd_rem = 0
-			if mode == "cooldown" and btn.start_ts ~= nil then
-				cd_rem = math.max(0, cd_total - (now_ts - (finite_num(btn.start_ts) or 0)))
-			elseif mode == "locked" then
-				cd_rem = nil
+			if type(he.health) == "table" and he.health.dead == true then
+				if not unusable_reason then
+					unusable_reason = "HERO_DEAD"
+				end
+			elseif not controller_name then
+				if not unusable_reason then
+					unusable_reason = "HERO_NO_ULTIMATE"
+				end
 			end
-			local ready = (not disabled) and (mode == "default" or mode == "ready" or mode == "selected" or mode == "highlighted")
-			table.insert(abilities, {
-				slot = spec.slot,
-				id = spec.id,
-				kind = spec.kind,
-				mode = mode,
-				ready = ready,
-				disabled = disabled,
-				cooldown_remaining = cd_rem ~= nil and round2(cd_rem) or nil,
-				cooldown_total = round2(cd_total),
-			})
+		end
+	end
+
+	local usable = (unusable_reason == nil)
+	return {
+		slot = spec.slot,
+		id = spec.id,
+		kind = spec.kind,
+		target_mode = target_mode,
+		controller_name = controller_name,
+		mode = mode,
+		ready = usable,
+		usable = usable,
+		unusable_reason = unusable_reason,
+		disabled = disabled,
+		cooldown_remaining = cd_rem ~= nil and round2(cd_rem) or nil,
+		cooldown_total = round2(cd_total),
+	}, btn
+end
+
+local function collect_abilities(g)
+	local abilities = {}
+	for _, spec in ipairs(ABILITY_SPECS) do
+		local info = inspect_ability(g, spec)
+		if info then
+			table.insert(abilities, info)
 		end
 	end
 	return abilities
@@ -711,6 +944,10 @@ local function evaluate_auto_pause(g)
 	end
 end
 
+-- ============================================================
+-- Read-only & Pause Command Handlers (Phase 1A)
+-- ============================================================
+
 local function handle_ping()
 	local ver = rawget(_G, "version")
 	local slot_idx = get_active_slot_idx()
@@ -745,6 +982,7 @@ local function handle_get_state(params)
 		slot_1_protected = (slot_idx == 1),
 		paused = (g and type(g.store) == "table" and g.store.paused == true) or false,
 		pause_menu_open = is_pause_menu_open(g),
+		notification_open = is_notification_open(g),
 		last_auto_pause = M.tracker.last_auto_pause,
 		auto_pause_config = {
 			enabled = M.auto_pause.enabled,
@@ -765,7 +1003,7 @@ local function handle_get_state(params)
 			wave_group_number = finite_num(store.wave_group_number) or 0,
 			wave_group_total = finite_num(store.wave_group_total) or 0,
 			waves_finished = (store.waves_finished == true),
-			next_wave_group_ready = (store.next_wave_group_ready == true),
+			next_wave_group_ready = (store.next_wave_group_ready ~= nil and store.next_wave_group_ready ~= false),
 			lives = finite_num(store.lives) or 0,
 			gold = finite_num(store.player_gold) or 0,
 			score = finite_num(store.player_score) or 0,
@@ -790,27 +1028,15 @@ end
 local function handle_set_paused(params)
 	params = type(params) == "table" and params or {}
 	if type(params.paused) ~= "boolean" then
-		return {
-			ok = false,
-			error = { code = "INVALID_PARAMS", message = "Field 'paused' must be a boolean" },
-		}
+		return err_resp("INVALID_PARAMS", "Field 'paused' must be a boolean")
 	end
 	local g = get_live_game()
 	if not is_in_active_battle(g) then
-		return {
-			ok = false,
-			error = { code = "NOT_IN_BATTLE", message = "Cannot change pause state outside an active battle" },
-		}
+		return err_resp("NOT_IN_BATTLE", "Cannot change pause state outside an active battle")
 	end
 	local pause_menu_open = is_pause_menu_open(g)
 	if (not params.paused) and pause_menu_open then
-		return {
-			ok = false,
-			error = {
-				code = "PAUSE_MENU_OPEN",
-				message = "Cannot unpause while native ESC pause menu is open",
-			},
-		}
+		return err_resp("PAUSE_MENU_OPEN", "Cannot unpause while native ESC pause menu is open")
 	end
 
 	local store = g.store
@@ -835,19 +1061,13 @@ end
 
 local function handle_configure_auto_pause(params)
 	if type(params) ~= "table" then
-		return {
-			ok = false,
-			error = { code = "INVALID_PARAMS", message = "Params must be a JSON object" },
-		}
+		return err_resp("INVALID_PARAMS", "Params must be a JSON object")
 	end
 	local bool_fields = { "enabled", "wave_start", "new_enemy_type", "leak_danger" }
 	for _, k in ipairs(bool_fields) do
 		if params[k] ~= nil then
 			if type(params[k]) ~= "boolean" then
-				return {
-					ok = false,
-					error = { code = "INVALID_PARAMS", message = "Field '" .. k .. "' must be a boolean" },
-				}
+				return err_resp("INVALID_PARAMS", "Field '" .. k .. "' must be a boolean")
 			end
 			M.auto_pause[k] = params[k]
 		end
@@ -855,20 +1075,14 @@ local function handle_configure_auto_pause(params)
 	if params.leak_danger_nodes ~= nil then
 		local v = finite_num(params.leak_danger_nodes)
 		if not v or v < 0 then
-			return {
-				ok = false,
-				error = { code = "INVALID_PARAMS", message = "Field 'leak_danger_nodes' must be a non-negative number" },
-			}
+			return err_resp("INVALID_PARAMS", "Field 'leak_danger_nodes' must be a non-negative number")
 		end
 		M.auto_pause.leak_danger_nodes = v
 	end
 	if params.max_run_seconds ~= nil then
 		local v = finite_num(params.max_run_seconds)
 		if not v or v < 0 then
-			return {
-				ok = false,
-				error = { code = "INVALID_PARAMS", message = "Field 'max_run_seconds' must be a non-negative number" },
-			}
+			return err_resp("INVALID_PARAMS", "Field 'max_run_seconds' must be a non-negative number")
 		end
 		M.auto_pause.max_run_seconds = v
 	end
@@ -898,11 +1112,765 @@ local function handle_configure_auto_pause(params)
 	}
 end
 
+-- ============================================================
+-- Native "Front-Door" Write Command Handlers (Phase 1B)
+-- ============================================================
+
+local function get_tower_menu_items(e)
+	local tower_menus = safe_require("data.tower_menus_data")
+	if type(tower_menus) ~= "table" or type(e.tower) ~= "table" then
+		return nil
+	end
+	local by_type = tower_menus[e.tower.type]
+	if type(by_type) ~= "table" then
+		return nil
+	end
+	return by_type[e.tower.level]
+end
+
+local function handle_build_tower(params)
+	params = type(params) == "table" and params or {}
+	local ok_w, code_w, msg_w, g = M.assert_write_allowed()
+	if not ok_w then
+		return err_resp(code_w, msg_w)
+	end
+	if type(params.template) ~= "string" or #params.template == 0 then
+		return err_resp("INVALID_PARAMS", "Field 'template' must be a non-empty string")
+	end
+
+	local store = g.store
+	local e = find_tower_entity(store, params)
+	if not e then
+		return err_resp("INVALID_TARGET", "Tower holder not found")
+	end
+	if e.tower.type == "build_animation" then
+		return err_resp("TOWER_UNDER_CONSTRUCTION", "Slot is currently under construction")
+	end
+	if e.tower_holder == nil then
+		return err_resp("NOT_A_HOLDER", "Target entity is already a built tower; use upgrade_tower")
+	end
+	if e.tower_holder.blocked == true then
+		return err_resp("HOLDER_BLOCKED", "Tower holder is blocked; use upgrade_tower to unblock first")
+	end
+
+	local menu_items = get_tower_menu_items(e)
+	if type(menu_items) ~= "table" then
+		return err_resp("INVALID_BUILD_OPTION", "No build menu found for holder type=" .. tostring(e.tower.type))
+	end
+
+	local entity_db = safe_require("entity_db")
+	local locked_towers = store.locked_towers or {}
+	local matched_arg = nil
+	local matched_price = nil
+	local matched_target = nil
+
+	for _, item in ipairs(menu_items) do
+		if type(item) == "table" and item.action == "tw_upgrade" and type(item.action_arg) == "string" then
+			local price, target_name = resolve_upgrade_price(entity_db, item.action_arg)
+			if item.action_arg == params.template or target_name == params.template then
+				if list_contains(locked_towers, item.action_arg) or (target_name and list_contains(locked_towers, target_name)) then
+					return err_resp("TOWER_LOCKED", "Tower template is locked in this stage: " .. tostring(params.template))
+				end
+				matched_arg = item.action_arg
+				matched_price = price
+				matched_target = target_name or item.action_arg
+				break
+			end
+		end
+	end
+
+	if not matched_arg then
+		return err_resp("INVALID_BUILD_OPTION", "Template not buildable on this holder: " .. tostring(params.template))
+	end
+	if matched_price == nil then
+		return err_resp("PRICE_UNKNOWN", "Could not resolve gold price for " .. tostring(matched_arg))
+	end
+	local gold_before = finite_num(store.player_gold) or 0
+	if gold_before < matched_price then
+		return err_resp("INSUFFICIENT_GOLD", string.format("Need %d gold, have %d", matched_price, gold_before), {
+			required = matched_price,
+			gold = gold_before,
+		})
+	end
+
+	local old_id = e.id
+	local holder_id = e.tower.holder_id
+	local old_x = type(e.pos) == "table" and e.pos.x or nil
+	local old_y = type(e.pos) == "table" and e.pos.y or nil
+
+	e.tower.upgrade_to = matched_arg
+	emit_signal("tower-built", e)
+
+	local pulse_ticks, settled = pulse_sim_ticks(g, 2, function()
+		return store.entities[old_id] == nil
+	end)
+	local new_e = find_replacement_tower(store, holder_id, old_x, old_y)
+	local gold_after = finite_num(store.player_gold) or 0
+
+	return {
+		ok = true,
+		data = {
+			action = "build_tower",
+			template = matched_arg,
+			target_template = matched_target,
+			settled = settled,
+			pulse_ticks = pulse_ticks,
+			cost = gold_before - gold_after,
+			gold = gold_after,
+			tick = finite_num(store.tick) or 0,
+			tower = new_e and serialize_tower(new_e, store) or nil,
+		},
+	}
+end
+
+local function handle_upgrade_tower(params)
+	params = type(params) == "table" and params or {}
+	local ok_w, code_w, msg_w, g = M.assert_write_allowed()
+	if not ok_w then
+		return err_resp(code_w, msg_w)
+	end
+
+	local store = g.store
+	local e = find_tower_entity(store, params)
+	if not e then
+		return err_resp("INVALID_TARGET", "Tower not found")
+	end
+	if e.tower.type == "build_animation" then
+		return err_resp("TOWER_UNDER_CONSTRUCTION", "Tower is still under construction")
+	end
+	if e.tower_holder ~= nil and e.tower_holder.blocked ~= true then
+		return err_resp("IS_EMPTY_HOLDER", "Target is an empty tower holder; use build_tower")
+	end
+
+	local menu_items = get_tower_menu_items(e)
+	if type(menu_items) ~= "table" then
+		return err_resp("NO_UPGRADE_AVAILABLE", "No upgrade menu found for tower type=" .. tostring(e.tower.type))
+	end
+
+	local entity_db = safe_require("entity_db")
+	local locked_towers = store.locked_towers or {}
+	local unlocked = {}
+	local locked_match = nil
+
+	for _, item in ipairs(menu_items) do
+		if type(item) == "table" and (item.action == "tw_upgrade" or item.action == "tw_unblock") and type(item.action_arg) == "string" then
+			local price, target_name
+			if item.action == "tw_unblock" and e.tower_holder then
+				price = finite_num(e.tower_holder.unblock_price)
+				target_name = item.action_arg
+			else
+				price, target_name = resolve_upgrade_price(entity_db, item.action_arg)
+			end
+			local is_locked = list_contains(locked_towers, item.action_arg)
+				or (target_name and list_contains(locked_towers, target_name))
+			if is_locked then
+				if params.template == nil or params.template == item.action_arg or params.template == target_name then
+					locked_match = item.action_arg
+				end
+			else
+				table.insert(unlocked, {
+					action = item.action,
+					action_arg = item.action_arg,
+					target_name = target_name or item.action_arg,
+					price = price,
+				})
+			end
+		end
+	end
+
+	local chosen = nil
+	if params.template ~= nil then
+		if type(params.template) ~= "string" or #params.template == 0 then
+			return err_resp("INVALID_PARAMS", "Field 'template' must be a non-empty string when provided")
+		end
+		for _, opt in ipairs(unlocked) do
+			if opt.action_arg == params.template or opt.target_name == params.template then
+				chosen = opt
+				break
+			end
+		end
+		if not chosen then
+			if locked_match then
+				return err_resp("TOWER_LOCKED", "Upgrade is locked in this stage: " .. tostring(locked_match))
+			end
+			return err_resp("INVALID_UPGRADE", "Template is not a valid upgrade for this tower: " .. tostring(params.template))
+		end
+	else
+		if #unlocked == 1 then
+			chosen = unlocked[1]
+		elseif #unlocked == 0 then
+			if locked_match then
+				return err_resp("TOWER_LOCKED", "Upgrade is locked in this stage: " .. tostring(locked_match))
+			end
+			return err_resp("NO_UPGRADE_AVAILABLE", "Tower has no further upgrades")
+		else
+			local names = {}
+			for _, opt in ipairs(unlocked) do
+				table.insert(names, opt.action_arg)
+			end
+			return err_resp("AMBIGUOUS_UPGRADE", "Multiple upgrade branches available; specify 'template'", {
+				options = names,
+			})
+		end
+	end
+
+	if chosen.price == nil then
+		return err_resp("PRICE_UNKNOWN", "Could not resolve upgrade price for " .. tostring(chosen.action_arg))
+	end
+	local gold_before = finite_num(store.player_gold) or 0
+	if gold_before < chosen.price then
+		return err_resp("INSUFFICIENT_GOLD", string.format("Need %d gold, have %d", chosen.price, gold_before), {
+			required = chosen.price,
+			gold = gold_before,
+		})
+	end
+
+	local old_id = e.id
+	local holder_id = e.tower.holder_id
+	local old_x = type(e.pos) == "table" and e.pos.x or nil
+	local old_y = type(e.pos) == "table" and e.pos.y or nil
+
+	e.tower.upgrade_to = chosen.action_arg
+	emit_signal("tower-built", e)
+
+	local pulse_ticks, settled = pulse_sim_ticks(g, 2, function()
+		return store.entities[old_id] == nil
+	end)
+	local new_e = find_replacement_tower(store, holder_id, old_x, old_y)
+	local gold_after = finite_num(store.player_gold) or 0
+
+	return {
+		ok = true,
+		data = {
+			action = "upgrade_tower",
+			template = chosen.action_arg,
+			settled = settled,
+			pulse_ticks = pulse_ticks,
+			cost = gold_before - gold_after,
+			gold = gold_after,
+			tick = finite_num(store.tick) or 0,
+			tower = new_e and serialize_tower(new_e, store) or nil,
+		},
+	}
+end
+
+local function handle_buy_tower_power(params)
+	params = type(params) == "table" and params or {}
+	local ok_w, code_w, msg_w, g = M.assert_write_allowed()
+	if not ok_w then
+		return err_resp(code_w, msg_w)
+	end
+	if type(params.power) ~= "string" or #params.power == 0 then
+		return err_resp("INVALID_PARAMS", "Field 'power' must be a non-empty string")
+	end
+
+	local store = g.store
+	local e = find_tower_entity(store, params)
+	if not e then
+		return err_resp("INVALID_TARGET", "Tower not found")
+	end
+	if e.tower.type == "build_animation" then
+		return err_resp("TOWER_UNDER_CONSTRUCTION", "Tower is still under construction")
+	end
+
+	local menu_items = get_tower_menu_items(e)
+	local in_menu = false
+	if type(menu_items) == "table" then
+		for _, item in ipairs(menu_items) do
+			if type(item) == "table" and item.action == "upgrade_power" and item.action_arg == params.power then
+				in_menu = true
+				break
+			end
+		end
+	end
+	if not in_menu or type(e.powers) ~= "table" or type(e.powers[params.power]) ~= "table" then
+		return err_resp("INVALID_POWER", "Power not available on this tower: " .. tostring(params.power))
+	end
+
+	local p = e.powers[params.power]
+	local cur_level = finite_num(p.level) or 0
+	local max_level = finite_num(p.max_level) or 0
+	if cur_level >= max_level then
+		return err_resp("POWER_MAXED", "Tower power is already at max level: " .. tostring(params.power))
+	end
+
+	local cost = (cur_level == 0) and finite_num(p.price_base) or finite_num(p.price_inc)
+	if cost == nil then
+		return err_resp("PRICE_UNKNOWN", "Could not resolve power cost for " .. tostring(params.power))
+	end
+	local gold_before = finite_num(store.player_gold) or 0
+	if gold_before < cost then
+		return err_resp("INSUFFICIENT_GOLD", string.format("Need %d gold, have %d", cost, gold_before), {
+			required = cost,
+			gold = gold_before,
+		})
+	end
+
+	-- Mirror exact native flow from TowerMenu.button_callback (game_gui.lua L5518-5554)
+	p.level = cur_level + 1
+	p.changed = true
+	store.player_gold = gold_before - cost
+	e.tower.spent = (finite_num(e.tower.spent) or 0) + cost
+	emit_signal("tower-power-upgraded", e, params.power)
+
+	local pulse_ticks = pulse_sim_ticks(g, 1, nil)
+	return {
+		ok = true,
+		data = {
+			action = "buy_tower_power",
+			power = params.power,
+			new_level = p.level,
+			max_level = max_level,
+			settled = true,
+			pulse_ticks = pulse_ticks,
+			cost = cost,
+			gold = finite_num(store.player_gold) or 0,
+			tick = finite_num(store.tick) or 0,
+			tower = serialize_tower(e, store),
+		},
+	}
+end
+
+local function handle_sell_tower(params)
+	params = type(params) == "table" and params or {}
+	local ok_w, code_w, msg_w, g = M.assert_write_allowed()
+	if not ok_w then
+		return err_resp(code_w, msg_w)
+	end
+
+	local store = g.store
+	local e = find_tower_entity(store, params)
+	if not e then
+		return err_resp("INVALID_TARGET", "Tower not found")
+	end
+	if e.tower.type == "build_animation" then
+		return err_resp("TOWER_UNDER_CONSTRUCTION", "Cannot sell tower while under construction")
+	end
+	if e.tower_holder ~= nil then
+		return err_resp("CANNOT_SELL_HOLDER", "Cannot sell an empty tower holder")
+	end
+	if e.tower.can_be_sold ~= true then
+		return err_resp("CANNOT_SELL_TOWER", "Tower cannot be sold")
+	end
+
+	local old_id = e.id
+	local holder_id = e.tower.holder_id
+	local old_x = type(e.pos) == "table" and e.pos.x or nil
+	local old_y = type(e.pos) == "table" and e.pos.y or nil
+	local gold_before = finite_num(store.player_gold) or 0
+
+	e.tower.sell = true
+
+	local pulse_ticks, settled = pulse_sim_ticks(g, 2, function()
+		return store.entities[old_id] == nil
+	end)
+	local new_e = find_replacement_tower(store, holder_id, old_x, old_y)
+	local gold_after = finite_num(store.player_gold) or 0
+
+	return {
+		ok = true,
+		data = {
+			action = "sell_tower",
+			settled = settled,
+			pulse_ticks = pulse_ticks,
+			refund = gold_after - gold_before,
+			gold = gold_after,
+			tick = finite_num(store.tick) or 0,
+			tower = new_e and serialize_tower(new_e, store) or nil,
+		},
+	}
+end
+
+local function handle_set_rally_point(params)
+	params = type(params) == "table" and params or {}
+	local ok_w, code_w, msg_w, g = M.assert_write_allowed()
+	if not ok_w then
+		return err_resp(code_w, msg_w)
+	end
+	local wx = finite_num(params.x)
+	local wy = finite_num(params.y)
+	if wx == nil or wy == nil then
+		return err_resp("INVALID_PARAMS", "Fields 'x' and 'y' must be finite numbers")
+	end
+
+	local store = g.store
+	local e = find_tower_entity(store, params)
+	if not e then
+		return err_resp("INVALID_TARGET", "Tower not found")
+	end
+	if e.tower.type == "build_animation" then
+		return err_resp("TOWER_UNDER_CONSTRUCTION", "Cannot set rally point while barrack is under construction")
+	end
+	if type(e.barrack) ~= "table" then
+		return err_resp("NOT_A_BARRACK", "Target tower does not support rally points")
+	end
+
+	-- Mirror exact native validation from PickView.on_down (game_gui.lua L4972-4976)
+	local ox = (type(e.tower.range_offset) == "table" and finite_num(e.tower.range_offset.x)) or 0
+	local oy = (type(e.tower.range_offset) == "table" and finite_num(e.tower.range_offset.y)) or 0
+	local center = make_vec((e.pos and e.pos.x or 0) + ox, (e.pos and e.pos.y or 0) + oy)
+	local pt = make_vec(wx, wy)
+	local U = safe_require("utils")
+	local rally_range = finite_num(e.barrack.rally_range)
+	if rally_range ~= nil then
+		local inside
+		if type(U) == "table" and type(U.is_inside_ellipse) == "function" then
+			inside = U.is_inside_ellipse(pt, center, rally_range)
+		else
+			-- Fallback ellipse check with KR3 standard 0.7 vertical aspect
+			local dx = wx - center.x
+			local dy = (wy - center.y) / 0.7
+			inside = (dx * dx + dy * dy) <= (rally_range * rally_range)
+		end
+		if not inside then
+			return err_resp("OUT_OF_RANGE", "Rally point is outside barrack rally range")
+		end
+	end
+
+	if not e.barrack.rally_anywhere then
+		local P = safe_require("path_db")
+		local GR = safe_require("grid_db")
+		local nf_rally = rawget(_G, "NF_RALLY")
+		if type(P) == "table" and type(P.valid_node_nearby) == "function" then
+			if not P:valid_node_nearby(wx, wy, nil, nf_rally) then
+				return err_resp("INVALID_TERRAIN", "Rally point has no valid path node nearby")
+			end
+		end
+		if type(GR) == "table" and type(GR.cell_is_only) == "function" and e.barrack.rally_terrains ~= nil then
+			if not GR:cell_is_only(wx, wy, e.barrack.rally_terrains) then
+				return err_resp("INVALID_TERRAIN", "Rally point terrain is not walkable for barrack soldiers")
+			end
+		end
+	end
+
+	e.barrack.rally_pos = make_vec(wx, wy)
+	e.barrack.rally_new = true
+	queue_sound("GUIPlaceRallyPoint")
+	if type(g.game_gui) == "table" and type(g.game_gui.show_rally_flag) == "function" then
+		pcall(g.game_gui.show_rally_flag, g.game_gui, wx, wy)
+	end
+
+	return {
+		ok = true,
+		data = {
+			action = "set_rally_point",
+			tower_id = e.id,
+			holder_id = e.tower.holder_id,
+			rally_pos = { x = round2(wx), y = round2(wy) },
+		},
+	}
+end
+
+local function handle_move_hero(params)
+	params = type(params) == "table" and params or {}
+	local ok_w, code_w, msg_w, g = M.assert_write_allowed()
+	if not ok_w then
+		return err_resp(code_w, msg_w)
+	end
+	local wx = finite_num(params.x)
+	local wy = finite_num(params.y)
+	if wx == nil or wy == nil then
+		return err_resp("INVALID_PARAMS", "Fields 'x' and 'y' must be finite numbers")
+	end
+
+	local heroes = collect_hero_entities(g)
+	if #heroes == 0 then
+		return err_resp("HERO_ABSENT", "No hero entity is currently on the battlefield")
+	end
+	local h = nil
+	if params.hero_id ~= nil then
+		for _, cand in ipairs(heroes) do
+			if cand.id == params.hero_id or tostring(cand.id) == tostring(params.hero_id) then
+				h = cand
+				break
+			end
+		end
+		if not h then
+			return err_resp("INVALID_TARGET", "Hero not found: " .. tostring(params.hero_id))
+		end
+	else
+		h = heroes[1]
+	end
+
+	if type(h.health) == "table" and h.health.dead == true then
+		return err_resp("HERO_DEAD", "Cannot move hero while dead")
+	end
+	if type(h.nav_rally) ~= "table" then
+		return err_resp("INVALID_TARGET", "Hero entity lacks nav_rally component")
+	end
+
+	-- Mirror exact native validation from PickView.on_down (game_gui.lua L4993-5004)
+	local P = safe_require("path_db")
+	local GR = safe_require("grid_db")
+	local nf_rally = rawget(_G, "NF_RALLY")
+	if h.nav_rally.requires_node_nearby then
+		if type(P) == "table" and type(P.valid_node_nearby) == "function" then
+			if not P:valid_node_nearby(wx, wy, nil, nf_rally) then
+				return err_resp("INVALID_TERRAIN", "Hero destination has no valid path node nearby")
+			end
+		end
+	end
+	if type(h.nav_grid) == "table" and h.nav_grid.valid_terrains_dest ~= nil then
+		if type(GR) == "table" and type(GR.cell_is_only) == "function" then
+			if not GR:cell_is_only(wx, wy, h.nav_grid.valid_terrains_dest) then
+				return err_resp("INVALID_TERRAIN", "Hero destination terrain is invalid")
+			end
+		end
+	end
+
+	local can_teleport = (type(h.teleport) == "table"
+		and not h.teleport.disabled
+		and type(h.pos) == "table"
+		and finite_num(h.teleport.min_distance) ~= nil
+		and vec_dist(wx, wy, h.pos.x, h.pos.y) > h.teleport.min_distance)
+
+	local wp = nil
+	if not can_teleport and type(h.nav_grid) == "table" and not h.nav_grid.ignore_waypoints then
+		if type(GR) == "table" and type(GR.find_waypoints) == "function" then
+			wp = GR:find_waypoints(h.pos, h.nav_rally.pos, make_vec(wx, wy), h.nav_grid.valid_terrains)
+			if not wp then
+				return err_resp("UNREACHABLE_TARGET", "Hero cannot pathfind to destination")
+			end
+		end
+	end
+
+	if type(h.nav_grid) == "table" and not h.nav_grid.ignore_waypoints and wp ~= nil then
+		h.nav_grid.waypoints = wp
+	end
+	h.nav_rally.new = true
+	h.nav_rally.pos = make_vec(wx, wy)
+	h.nav_rally.center = make_vec(wx, wy)
+	if type(g.game_gui) == "table" and type(g.game_gui.show_point_confirm) == "function" then
+		pcall(g.game_gui.show_point_confirm, g.game_gui, wx, wy)
+	end
+
+	return {
+		ok = true,
+		data = {
+			action = "move_hero",
+			hero_id = h.id,
+			template_name = h.template_name,
+			rally_pos = { x = round2(wx), y = round2(wy) },
+		},
+	}
+end
+
+local function resolve_ability_spec(params)
+	if params.slot ~= nil then
+		local s = tonumber(params.slot)
+		for _, spec in ipairs(ABILITY_SPECS) do
+			if spec.slot == s then
+				return spec
+			end
+		end
+	end
+	if type(params.ability_id) == "string" then
+		for _, spec in ipairs(ABILITY_SPECS) do
+			if spec.id == params.ability_id or spec.kind == params.ability_id then
+				return spec
+			end
+		end
+	end
+	return nil
+end
+
+local function handle_cast_ability(params)
+	params = type(params) == "table" and params or {}
+	local ok_w, code_w, msg_w, g = M.assert_write_allowed()
+	if not ok_w then
+		return err_resp(code_w, msg_w)
+	end
+	local spec = resolve_ability_spec(params)
+	if not spec then
+		return err_resp("INVALID_ABILITY", "Specify valid 'ability_id' ('power_1'/'power_2'/'power_3') or 'slot' (1/2/3)")
+	end
+
+	local info, btn = inspect_ability(g, spec)
+	if not info or not btn then
+		return err_resp("ABILITY_UNAVAILABLE", "Ability button not found: " .. spec.id)
+	end
+	if not info.usable then
+		return err_resp(info.unusable_reason or "ABILITY_UNAVAILABLE", "Ability cannot be cast: " .. tostring(info.unusable_reason), {
+			ability = info,
+		})
+	end
+
+	local wx = finite_num(params.x)
+	local wy = finite_num(params.y)
+	if wx == nil or wy == nil then
+		if info.target_mode == "point_or_global" then
+			local he = get_primary_gui_hero(g)
+			wx = (he and he.pos and finite_num(he.pos.x)) or 0
+			wy = (he and he.pos and finite_num(he.pos.y)) or 0
+		else
+			return err_resp("INVALID_PARAMS", "Fields 'x' and 'y' must be finite numbers for targeted ability " .. spec.id)
+		end
+	end
+
+	-- Mirror exact native terrain checks from PickView.on_down (game_gui.lua L5023-5058)
+	local store = g.store
+	local P = safe_require("path_db")
+	local GR = safe_require("grid_db")
+
+	if spec.slot == 1 then
+		local t_cliff = rawget(_G, "TERRAIN_CLIFF")
+		local t_faerie = rawget(_G, "TERRAIN_FAERIE")
+		local t_water = rawget(_G, "TERRAIN_WATER")
+		local nf_p1 = rawget(_G, "NF_POWER_1")
+		local gui_p1 = rawget(_G, "GUI_MODE_POWER_1")
+
+		if type(GR) == "table" and type(GR.cell_is) == "function" then
+			if (t_cliff and GR:cell_is(wx, wy, t_cliff)) or (t_faerie and GR:cell_is(wx, wy, t_faerie)) then
+				return err_resp("INVALID_TERRAIN", "power_1 cannot be cast on cliff or faerie terrain")
+			end
+		end
+		local valid = false
+		if type(P) == "table" and type(P.valid_node_nearby) == "function" then
+			valid = P:valid_node_nearby(wx, wy, 10 / 7, nf_p1) == true
+		else
+			valid = true
+		end
+		if not valid and type(store.level) == "table" and type(store.level.fn_can_power) == "function" then
+			local ok_fn, res = pcall(store.level.fn_can_power, store.level, gui_p1, make_vec(wx, wy))
+			if ok_fn and res then
+				valid = true
+			end
+		end
+		if not valid and type(GR) == "table" and type(GR.cell_is) == "function" and t_water then
+			valid = GR:cell_is(wx, wy, t_water) == true
+		end
+		if not valid then
+			return err_resp("INVALID_TERRAIN", "power_1 target is not near a valid path or water tile")
+		end
+	elseif spec.slot == 2 then
+		local nf_rally = rawget(_G, "NF_RALLY")
+		local t_land = rawget(_G, "TERRAIN_LAND")
+		local t_ice = rawget(_G, "TERRAIN_ICE")
+		if type(P) == "table" and type(P.valid_node_nearby) == "function" then
+			if not P:valid_node_nearby(wx, wy, nil, nf_rally) then
+				return err_resp("INVALID_TERRAIN", "power_2 target has no valid path node nearby")
+			end
+		end
+		if type(GR) == "table" and type(GR.cell_is_only) == "function" and t_land and t_ice then
+			if not GR:cell_is_only(wx, wy, bit.bor(t_land, t_ice)) then
+				return err_resp("INVALID_TERRAIN", "power_2 can only be summoned on land or ice terrain")
+			end
+		end
+	elseif spec.slot == 3 then
+		local he = get_primary_gui_hero(g)
+		if not he then
+			return err_resp("HERO_ABSENT", "Cannot cast hero ultimate without an active hero")
+		end
+		local ult = type(he.hero) == "table" and type(he.hero.skills) == "table" and he.hero.skills.ultimate or nil
+		local entity_db = safe_require("entity_db")
+		if type(ult) == "table" and ult.controller_name and entity_db and type(entity_db.get_template) == "function" then
+			local ok_t, ut = pcall(entity_db.get_template, entity_db, ult.controller_name)
+			if ok_t and type(ut) == "table" and type(ut.can_fire_fn) == "function" then
+				local ok_cf, allowed = pcall(ut.can_fire_fn, ut, wx, wy, store)
+				if not ok_cf then
+					return err_resp("INTERNAL_ERROR", "can_fire_fn error: " .. tostring(allowed))
+				end
+				if not allowed then
+					return err_resp("INVALID_TERRAIN", "power_3 target rejected by hero ultimate can_fire_fn")
+				end
+			end
+		end
+	end
+
+	if type(btn.fire) ~= "function" then
+		return err_resp("ABILITY_UNAVAILABLE", "Ability button lacks fire() method")
+	end
+	btn:fire(wx, wy)
+	local after_info = inspect_ability(g, spec)
+
+	return {
+		ok = true,
+		data = {
+			action = "cast_ability",
+			ability_id = spec.id,
+			slot = spec.slot,
+			target = { x = round2(wx), y = round2(wy) },
+			ability = after_info,
+		},
+	}
+end
+
+local function handle_send_next_wave()
+	local ok_w, code_w, msg_w, g = M.assert_write_allowed()
+	if not ok_w then
+		return err_resp(code_w, msg_w)
+	end
+	local store = g.store
+	if store.waves_finished == true then
+		return err_resp("WAVES_FINISHED", "All waves have already been spawned")
+	end
+	if store.next_wave_group_ready == nil or store.next_wave_group_ready == false then
+		return err_resp("WAVE_NOT_READY", "Next wave is not ready to be called early")
+	end
+
+	local wave_before = finite_num(store.wave_group_number) or 0
+	local gold_before = finite_num(store.player_gold) or 0
+	store.send_next_wave = true
+
+	local pulse_ticks, settled = pulse_sim_ticks(g, 2, function()
+		return (finite_num(store.wave_group_number) or 0) > wave_before
+	end)
+	local wave_after = finite_num(store.wave_group_number) or 0
+	if wave_after > wave_before and store.paused then
+		M.tracker.last_wave_number = wave_after
+	end
+
+	return {
+		ok = true,
+		data = {
+			action = "send_next_wave",
+			settled = settled,
+			pulse_ticks = pulse_ticks,
+			wave_group_number = wave_after,
+			wave_group_total = finite_num(store.wave_group_total) or 0,
+			early_wave_gold_gain = (finite_num(store.player_gold) or 0) - gold_before,
+			gold = finite_num(store.player_gold) or 0,
+			tick = finite_num(store.tick) or 0,
+		},
+	}
+end
+
+local function handle_restart_level()
+	local ok_w, code_w, msg_w, g = M.assert_write_allowed({ allow_outcome = true, allow_pause_menu = true })
+	if not ok_w then
+		return err_resp(code_w, msg_w)
+	end
+	if type(g.game_gui) ~= "table" or type(g.game_gui.restart_game) ~= "function" then
+		return err_resp("RESTART_UNAVAILABLE", "game_gui:restart_game() is not available")
+	end
+
+	-- Defer execution until next update() frame so {"ok": true} flushes over TCP cleanly first.
+	M.pending_restart = true
+	return {
+		ok = true,
+		data = {
+			action = "restart_level",
+			restarting = true,
+			deferred = true,
+			active_slot_idx = get_active_slot_idx(),
+		},
+	}
+end
+
 local COMMANDS = {
 	ping = handle_ping,
 	get_state = handle_get_state,
 	set_paused = handle_set_paused,
 	configure_auto_pause = handle_configure_auto_pause,
+	build_tower = handle_build_tower,
+	upgrade_tower = handle_upgrade_tower,
+	buy_tower_power = handle_buy_tower_power,
+	sell_tower = handle_sell_tower,
+	set_rally_point = handle_set_rally_point,
+	move_hero = handle_move_hero,
+	cast_ability = handle_cast_ability,
+	send_next_wave = handle_send_next_wave,
+	restart_level = handle_restart_level,
 }
 
 function M.dispatch_request(req)
@@ -989,7 +1957,7 @@ local function accept_clients()
 		return
 	end
 	while #M.clients < MAX_CLIENTS do
-		local client, err = M.server:accept()
+		local client = M.server:accept()
 		if not client then
 			break
 		end
@@ -1056,7 +2024,29 @@ local function poll_clients()
 	end
 end
 
+local function execute_pending_restart()
+	if not M.pending_restart then
+		return
+	end
+	M.pending_restart = false
+	local ok_w, code_w, msg_w, g = M.assert_write_allowed({ allow_outcome = true, allow_pause_menu = true })
+	if not ok_w then
+		log_msg("error", "Deferred restart aborted (%s): %s", tostring(code_w), tostring(msg_w))
+		return
+	end
+	M.reset_tracker("restart_level")
+	if type(g.game_gui) == "table" and type(g.game_gui.restart_game) == "function" then
+		log_msg("info", "Executing deferred game_gui:restart_game()")
+		g.game_gui:restart_game()
+		M.reset_tracker("post_restart")
+		if type(g.store) == "table" then
+			M.tracker.was_paused = (g.store.paused == true)
+		end
+	end
+end
+
 function M:init()
+	-- Idempotent: keep existing bound server socket & live clients across level reloads/restarts
 	if self.initialized and self.server then
 		return true
 	end
@@ -1093,6 +2083,7 @@ function M:init()
 end
 
 function M:game_init()
+	-- Re-entered on every game:init() and game:restart(). Never re-binds socket or drops clients.
 	local ok, err = pcall(M.reset_tracker, "game_init")
 	if not ok then
 		log_msg("error", "game_init error: %s", tostring(err))
@@ -1103,6 +2094,10 @@ function M:update(dt)
 	local ok, err = pcall(function()
 		if not self.initialized then
 			self:init()
+		end
+		if self.pending_restart then
+			execute_pending_restart()
+			return
 		end
 		local g = get_live_game()
 		sync_battle_tracker(g)

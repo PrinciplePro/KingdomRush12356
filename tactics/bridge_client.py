@@ -27,10 +27,17 @@ class BridgeProtocolError(BridgeError):
 class BridgeCommandError(BridgeError):
     """Raised when the adapter returns a structured `{ok: false, error: ...}` reply."""
 
-    def __init__(self, code: str, message: str, request_id: int | None = None) -> None:
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        request_id: int | None = None,
+        detail: Any = None,
+    ) -> None:
         self.code = code
         self.message = message
         self.request_id = request_id
+        self.detail = detail
         super().__init__(f"[{code}] {message}")
 
 
@@ -156,6 +163,7 @@ class KRBridgeClient:
                 code=str(err.get("code", "UNKNOWN_ERROR")),
                 message=str(err.get("message", "Unknown bridge error")),
                 request_id=resp_id,
+                detail=err.get("detail"),
             )
         raise BridgeProtocolError(f"Bridge returned non-ok response without error dict: {resp!r}")
 
@@ -195,3 +203,111 @@ class KRBridgeClient:
         if clear_last:
             params["clear_last"] = True
         return self.request("configure_auto_pause", params)
+
+    @staticmethod
+    def _tower_target_params(
+        *, tower_id: int | None = None, holder_id: int | str | None = None
+    ) -> dict[str, Any]:
+        if tower_id is None and holder_id is None:
+            raise ValueError("Must provide either 'tower_id' or 'holder_id'")
+        params: dict[str, Any] = {}
+        if tower_id is not None:
+            params["tower_id"] = tower_id
+        if holder_id is not None:
+            params["holder_id"] = holder_id
+        return params
+
+    def build_tower(
+        self,
+        template: str,
+        *,
+        tower_id: int | None = None,
+        holder_id: int | str | None = None,
+    ) -> dict[str, Any]:
+        params = self._tower_target_params(tower_id=tower_id, holder_id=holder_id)
+        params["template"] = template
+        return self.request("build_tower", params)
+
+    def upgrade_tower(
+        self,
+        *,
+        tower_id: int | None = None,
+        holder_id: int | str | None = None,
+        template: str | None = None,
+    ) -> dict[str, Any]:
+        params = self._tower_target_params(tower_id=tower_id, holder_id=holder_id)
+        if template is not None:
+            params["template"] = template
+        return self.request("upgrade_tower", params)
+
+    def buy_tower_power(
+        self,
+        power: str,
+        *,
+        tower_id: int | None = None,
+        holder_id: int | str | None = None,
+    ) -> dict[str, Any]:
+        params = self._tower_target_params(tower_id=tower_id, holder_id=holder_id)
+        params["power"] = power
+        return self.request("buy_tower_power", params)
+
+    def sell_tower(
+        self,
+        *,
+        tower_id: int | None = None,
+        holder_id: int | str | None = None,
+    ) -> dict[str, Any]:
+        params = self._tower_target_params(tower_id=tower_id, holder_id=holder_id)
+        return self.request("sell_tower", params)
+
+    def set_rally_point(
+        self,
+        x: float,
+        y: float,
+        *,
+        tower_id: int | None = None,
+        holder_id: int | str | None = None,
+    ) -> dict[str, Any]:
+        params = self._tower_target_params(tower_id=tower_id, holder_id=holder_id)
+        params["x"] = float(x)
+        params["y"] = float(y)
+        return self.request("set_rally_point", params)
+
+    def move_hero(
+        self,
+        x: float,
+        y: float,
+        *,
+        hero_id: int | None = None,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"x": float(x), "y": float(y)}
+        if hero_id is not None:
+            params["hero_id"] = hero_id
+        return self.request("move_hero", params)
+
+    def cast_ability(
+        self,
+        ability_id: str | None = None,
+        *,
+        slot: int | None = None,
+        x: float | None = None,
+        y: float | None = None,
+    ) -> dict[str, Any]:
+        if ability_id is None and slot is None:
+            raise ValueError("Must provide either 'ability_id' or 'slot'")
+        params: dict[str, Any] = {}
+        if ability_id is not None:
+            params["ability_id"] = ability_id
+        if slot is not None:
+            params["slot"] = int(slot)
+        if x is not None:
+            params["x"] = float(x)
+        if y is not None:
+            params["y"] = float(y)
+        return self.request("cast_ability", params)
+
+    def send_next_wave(self) -> dict[str, Any]:
+        return self.request("send_next_wave")
+
+    def restart_level(self) -> dict[str, Any]:
+        return self.request("restart_level")
