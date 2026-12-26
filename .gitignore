@@ -1,0 +1,12 @@
+# Python / Virtualenv
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Local AI runs, logs, and save backups (never commit user saves or runtime artifacts)
+runs/
+notes/
+backups/
+*.log

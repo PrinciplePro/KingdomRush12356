@@ -4,16 +4,17 @@
 
 ---
 
-## 0. Installed Titles & Target Discrepancy (User Decision Required)
+## 0. Confirmed Target Title & Installed Inventory
+
+- **Confirmed Starter Title**: **KR3 — Kingdom Rush Origins** (Steam AppID `816340`, build `24662341`, `kr3-desktop-6.4.46`, single-hero).
+- *Note*: KR2 (Frontiers) is not installed on this machine; KR3 shares the same Ironhide Love2D `all/` + `krX/` ECS architecture and serves as the single-hero template title.
 
 | Title | Series ID | Steam AppID | Install Path | Engine |
 | :--- | :---: | :---: | :--- | :--- |
-| **Kingdom Rush Origins** *(mounted active workspace)* | **KR3** (1 hero) | `816340` (build `24662341`) | `D:\SteamLibrary\steamapps\common\Kingdom Rush Origins` | LÖVE 0.10.2 / LuaJIT 2.0.4 (x64) |
+| **Kingdom Rush Origins** *(confirmed starter)* | **KR3** (1 hero) | `816340` (build `24662341`) | `D:\SteamLibrary\steamapps\common\Kingdom Rush Origins` | LÖVE 0.10.2 / LuaJIT 2.0.4 (x64) |
 | Kingdom Rush Vengeance | KR4 (1 hero) | `1367550` (build `22944017`) | `C:\Program Files (x86)\Steam\steamapps\common\Kingdom Rush Vengeance` | Native / non-Love2D |
 | Kingdom Rush 5: Alliance TD | KR5 (2 heroes) | `2849080` (build `22337238`) | `C:\Program Files (x86)\Steam\steamapps\common\Kingdom Rush Alliance` | Love2D |
 | *Kingdom Rush Frontiers* | *KR2 (1 hero)* | *Not installed* | *Not found in any Steam library (`C:`, `D:`, `E:`)* | — |
-
-- **Note**: Prompt referenced "单英雄作 KR2", whereas the active mounted workspace is **Kingdom Rush Origins (`kr3`, single-hero)**. Both share the same Ironhide Love2D `all/` + `krX/` ECS codebase. All facts below are empirically verified on `Kingdom Rush Origins` (`kr3-desktop-6.4.46`).
 
 ---
 
@@ -43,11 +44,11 @@
 - `main.lua` (`love.update`, L426–428 — **unconditional in RELEASE build**): Calls `custom_script:update(dt)` every frame (even while battle simulation is paused!).
 - `all/game.lua` (`init_debug`, L271–272 — called unconditionally in `game:init()` and `game:restart()`): Calls `custom_script:game_init()`.
 - **Steam DRM Gotcha**: `all-desktop/platform_services_steam.lua` (`init`, P#3 & `restart_app_if_necessary`, P#35 L658–671) calls `SteamAPI_RestartAppIfNecessary(816340)` when `DEBUG == nil`. Direct CLI invocation outside Steam can trigger Steam relaunch and drop args.
-  - **Recommended Zero-Modification Launch**: Set Steam Launch Options for AppID `816340` to set `LUA_PATH` and pass `-custom_script kr_ai_bridge -windowed` (e.g., via `%command%` wrapper), keeping the game directory 100% untouched.
+  - **Confirmed Zero-Modification Windows Steam Launch**: Use `scripts/launch_kr3.cmd` via Steam Launch Options: `"D:\My Coding\KingdomRush12356\scripts\launch_kr3.cmd" %command%`. The wrapper sets `LUA_PATH=<repo>\adapters\kr3\?.lua;;` and forwards `%* -custom_script kr_ai_bridge -windowed` directly to the Steam-launched executable (preserving Steam context so `SteamAPI_RestartAppIfNecessary` does not bounce/drop args).
   - **Fallback**: `boot.lua` L204 mounts `%APPDATA%\Kingdom Rush Origins\` (`appendidentity=false`, distinct from save dir `kingdom_rush_origins`) before `require("main")`.
 
 ### B. Built-In IPC & JSON Runtime (No Extra DLLs Needed)
-- **LuaSocket**: Embedded in `love.dll` (`socket.core`, `socket.lua`, `socket.tcp`, `socket.bind`, `socket.select`, `ltn12`). Use non-blocking loopback server `socket.bind("127.0.0.1", port)` + `settimeout(0)` polled inside `custom_script:update(dt)`.
+- **LuaSocket**: Embedded in `love.dll` (`socket.core`, `socket.lua`, `socket.tcp`, `socket.bind`, `socket.select`, `ltn12`). Fixed loopback bind `127.0.0.1:18770`, `setoption("reuseaddr", true)`, non-blocking `settimeout(0)` with per-client `\n` NDJSON buffering polled inside `custom_script:update(dt)`.
 - **JSON**: Built into archive as `lib/json.lua` (`require("json")` exposing `.encode` / `.decode`).
 - **FFI**: `luaopen_ffi` present in `lua51.dll` (unneeded for TCP/NDJSON, available if ever required).
 
@@ -57,9 +58,9 @@
 
 ### A. Main Loop, Screen Gate & Pause Control
 - **Live Singletons**: Globals `main` (`main.handler == director`), `director` (`all/director.lua`), `game` (`all/game.lua`); module singletons `require("storage")`, `require("path_db")`, `require("wave_db")`, `require("entity_db")`, `require("data.tower_menus_data")`.
-- **Screen Gate** (`kr3-desktop/data/director_data.lua`): `director.item_name` / `director.active_item`: `"game"` vs `"splash"`, `"slots"`, `"map"`, `"comic"`, `"credits"`, `"kr3_end"`.
+- **Screen Gate** (`kr3-desktop/data/director_data.lua`, `all/director.lua` L704): `director.active_item.item_name` (`"game"` vs `"splash"`, `"slots"`, `"map"`, `"comic"`, `"credits"`, `"kr3_end"`).
 - **Battle Running Gate**: `director.active_item == game and game.store ~= nil and game.store.game_outcome == nil`. Victory/defeat sets `store.game_outcome` and emits `game-victory` / `game-defeat` (`all/systems.lua` P#5 L145–328).
-- **Pause / Step** (`lib/klove/simulation.lua` L79–95): `game.store.paused` (`boolean`) stops `simulation:do_tick()`; `game.store.step = true` advances 1 tick. UI pause modal lives in `game.game_gui.pauseview:show()` / `:hide()` (`all-desktop/game_gui.lua` L3238–3284).
+- **Pause / Step & ESC Menu Interaction** (`lib/klove/simulation.lua` L79–95; `all-desktop/game_gui.lua` L902–921, L3238–3284): `game.store.paused` (`boolean`) stops `simulation:do_tick()`; `game.store.step = true` advances 1 tick. Native ESC checks `game.game_gui.pauseview.hidden` (not `store.paused`), so AI toggling `store.paused` does not break ESC; guard `set_paused(false)` with `PAUSE_MENU_OPEN` if `not pauseview.hidden`.
 
 ### B. Battle Basic State (`game.store`, verified in `all/systems.lua` P#3/P#5/P#8/P#9 & `game_gui.lua` P#173)
 - Metadata: `level_idx`, `level_mode` (`GAME_MODE_CAMPAIGN`/`HEROIC`/`IRON`/`ENDLESS`), `level_difficulty`

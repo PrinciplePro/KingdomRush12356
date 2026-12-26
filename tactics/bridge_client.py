@@ -1,0 +1,197 @@
+"""Minimal fail-fast loopback TCP NDJSON client for KR adapters."""
+
+from __future__ import annotations
+
+import json
+import socket
+from typing import Any
+
+DEFAULT_HOST = "127.0.0.1"
+DEFAULT_PORT = 18770
+DEFAULT_TIMEOUT = 5.0
+MAX_LINE_BYTES = 1024 * 1024
+
+
+class BridgeError(RuntimeError):
+    """Base error for KR NDJSON bridge communication."""
+
+
+class BridgeConnectionError(BridgeError):
+    """Raised when connecting or communicating over TCP fails."""
+
+
+class BridgeProtocolError(BridgeError):
+    """Raised when the bridge sends malformed or mismatched NDJSON."""
+
+
+class BridgeCommandError(BridgeError):
+    """Raised when the adapter returns a structured `{ok: false, error: ...}` reply."""
+
+    def __init__(self, code: str, message: str, request_id: int | None = None) -> None:
+        self.code = code
+        self.message = message
+        self.request_id = request_id
+        super().__init__(f"[{code}] {message}")
+
+
+class KRBridgeClient:
+    """Synchronous line-delimited JSON (NDJSON) client for 127.0.0.1:18770."""
+
+    def __init__(
+        self,
+        host: str = DEFAULT_HOST,
+        port: int = DEFAULT_PORT,
+        timeout: float = DEFAULT_TIMEOUT,
+    ) -> None:
+        self.host = host
+        self.port = port
+        self.timeout = timeout
+        self._sock: socket.socket | None = None
+        self._recv_buf = bytearray()
+        self._next_id = 1
+
+    def connect(self) -> None:
+        if self._sock is not None:
+            return
+        try:
+            sock = socket.create_connection((self.host, self.port), timeout=self.timeout)
+            sock.settimeout(self.timeout)
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            self._sock = sock
+            self._recv_buf.clear()
+        except OSError as exc:
+            raise BridgeConnectionError(
+                f"Failed to connect to KR bridge at {self.host}:{self.port}: {exc}"
+            ) from exc
+
+    def close(self) -> None:
+        if self._sock is not None:
+            try:
+                self._sock.close()
+            finally:
+                self._sock = None
+                self._recv_buf.clear()
+
+    def __enter__(self) -> KRBridgeClient:
+        self.connect()
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.close()
+
+    def _read_line(self) -> str:
+        if self._sock is None:
+            raise BridgeConnectionError("Not connected to KR bridge")
+
+        while True:
+            nl_idx = self._recv_buf.find(b"\n")
+            if nl_idx != -1:
+                raw = bytes(self._recv_buf[:nl_idx])
+                del self._recv_buf[: nl_idx + 1]
+                if raw.endswith(b"\r"):
+                    raw = raw[:-1]
+                return raw.decode("utf-8")
+
+            if len(self._recv_buf) > MAX_LINE_BYTES:
+                self.close()
+                raise BridgeProtocolError("Incoming NDJSON line exceeded max buffer size")
+
+            try:
+                chunk = self._sock.recv(8192)
+            except TimeoutError as exc:
+                raise BridgeConnectionError(
+                    f"Timed out waiting for response from {self.host}:{self.port}"
+                ) from exc
+            except OSError as exc:
+                self.close()
+                raise BridgeConnectionError(f"Socket recv failed: {exc}") from exc
+
+            if not chunk:
+                self.close()
+                raise BridgeConnectionError("KR bridge closed the TCP connection")
+
+            self._recv_buf.extend(chunk)
+
+    def request(self, cmd: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Send one NDJSON command and return its `data` payload, raising on error."""
+        if self._sock is None:
+            self.connect()
+        assert self._sock is not None
+
+        req_id = self._next_id
+        self._next_id += 1
+        payload: dict[str, Any] = {"id": req_id, "cmd": cmd}
+        if params is not None:
+            payload["params"] = params
+
+        wire = (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
+        try:
+            self._sock.sendall(wire)
+        except OSError as exc:
+            self.close()
+            raise BridgeConnectionError(f"Socket send failed for cmd={cmd!r}: {exc}") from exc
+
+        line = self._read_line()
+        try:
+            resp = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise BridgeProtocolError(f"Malformed JSON from bridge: {exc} (line={line[:200]!r})") from exc
+
+        if not isinstance(resp, dict):
+            raise BridgeProtocolError(f"Expected JSON object from bridge, got {type(resp).__name__}")
+
+        resp_id = resp.get("id")
+        if resp_id is not None and resp_id != req_id:
+            raise BridgeProtocolError(f"Mismatched response id: expected {req_id}, got {resp_id}")
+
+        if resp.get("ok") is True:
+            data = resp.get("data")
+            if not isinstance(data, dict):
+                raise BridgeProtocolError(f"Expected 'data' dict on ok reply, got {type(data).__name__}")
+            return data
+
+        err = resp.get("error")
+        if isinstance(err, dict):
+            raise BridgeCommandError(
+                code=str(err.get("code", "UNKNOWN_ERROR")),
+                message=str(err.get("message", "Unknown bridge error")),
+                request_id=resp_id,
+            )
+        raise BridgeProtocolError(f"Bridge returned non-ok response without error dict: {resp!r}")
+
+    def ping(self) -> dict[str, Any]:
+        return self.request("ping")
+
+    def get_state(self, allow_wave_peek: bool = False) -> dict[str, Any]:
+        return self.request("get_state", {"allow_wave_peek": bool(allow_wave_peek)})
+
+    def set_paused(self, paused: bool) -> dict[str, Any]:
+        return self.request("set_paused", {"paused": bool(paused)})
+
+    def configure_auto_pause(
+        self,
+        *,
+        enabled: bool | None = None,
+        wave_start: bool | None = None,
+        new_enemy_type: bool | None = None,
+        leak_danger: bool | None = None,
+        leak_danger_nodes: float | None = None,
+        max_run_seconds: float | None = None,
+        clear_last: bool = False,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {}
+        if enabled is not None:
+            params["enabled"] = bool(enabled)
+        if wave_start is not None:
+            params["wave_start"] = bool(wave_start)
+        if new_enemy_type is not None:
+            params["new_enemy_type"] = bool(new_enemy_type)
+        if leak_danger is not None:
+            params["leak_danger"] = bool(leak_danger)
+        if leak_danger_nodes is not None:
+            params["leak_danger_nodes"] = float(leak_danger_nodes)
+        if max_run_seconds is not None:
+            params["max_run_seconds"] = float(max_run_seconds)
+        if clear_last:
+            params["clear_last"] = True
+        return self.request("configure_auto_pause", params)

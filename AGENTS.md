@@ -2,9 +2,9 @@
 
 ## 1. Project Scope & Clean Seams (YAGNI)
 - Goal: Universal AI tactical companion for Kingdom Rush series (4-tool MCP: `observe`, `inspect`, `act`, `execute`), starting with one single-hero template title.
-- **YAGNI**: Implement ONLY the active target title (`kr3` / confirmed single-hero title). Do NOT build speculative abstractions or adapters for other KR titles before the template works end-to-end.
+- **YAGNI**: Implement ONLY the confirmed starter title: **KR3 — Kingdom Rush Origins** (Steam AppID `816340`, single-hero). Do NOT build speculative abstractions or adapters for other KR titles before KR3 works end-to-end.
 - **3 Zero-Cost Seams (mandatory in every design & PR)**:
-  1. **Decoupled Layers**: Keep game-specific Lua/C++ glue under `adapters/<game_id>/` and shared Python logic under `tactics/` and `mcp_bridge/`. Communicate exclusively over `127.0.0.1` loopback JSON (NDJSON).
+  1. **Decoupled Layers**: Keep game-specific Lua/C++ glue under `adapters/<game_id>/` and shared Python logic under `tactics/` and `mcp_bridge/`. Communicate exclusively over `127.0.0.1:18770` loopback JSON (NDJSON).
   2. **Data-Driven Cross-Gen Schema**:
      - Represent heroes as `heroes: [...]` array (never a single `hero` object).
      - Report legal `build_options` / `upgrade_options` / `power_options` dynamically from the game's runtime tables (`tower_menus_data` + `locked_towers`); never hardcode tower enums.
@@ -14,7 +14,7 @@
 
 ## 2. Game Directory & Zero-Destructive Hook Isolation
 - **Read-Only Game Install**: NEVER modify, overwrite, unpack into, or drop files into the Steam game install directory.
-- **Reversible Mounting**: Inject the Lua adapter solely via the engine's native `-custom_script <module>` CLI flag + `LUA_PATH` pointing to `adapters/<game_id>/?.lua` (configured via Steam Launch Options so `SteamAPI_RestartAppIfNecessary` preserves args). Rollback = remove launch option.
+- **Reversible Mounting**: Inject the Lua adapter solely via `scripts/launch_kr3.cmd` configured in Windows Steam Launch Options (`"D:\My Coding\KingdomRush12356\scripts\launch_kr3.cmd" %command%`), which sets `LUA_PATH` to `adapters\kr3\?.lua;;` and forwards `-custom_script kr_ai_bridge -windowed`. Rollback = clear Steam Launch Options.
 
 ## 3. Save File Physical Isolation (Hard Redline)
 - **Main Save Protected**: `%APPDATA%\kingdom_rush_origins\slot_1.lua` is the user's real progress and is synced by Steam Cloud (`steam_autocloud.vdf`). NEVER write to, overwrite, or play on Slot 1.
