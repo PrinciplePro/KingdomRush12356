@@ -1,0 +1,191 @@
+"""Kingdom Rush 4-tool MCP Server (`observe`, `inspect`, `act`, `execute`) built on `mcp>=2.0` (`MCPServer`).
+
+Strict Semantic Boundary:
+- Exposes ONLY the 4 gameplay semantic tools: `observe`, `inspect`, `act`, `execute`.
+- NEVER exposes arbitrary `run_lua`, shell execution, or raw memory/gold/HP mutation.
+
+Usage:
+    .venv\\Scripts\\python.exe -m mcp_bridge.server --data-dir "D:\\My Coding\\AI-GamePlay-Sandbox\\KRPlay"
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+from typing import Any
+
+from mcp import types
+from mcp.server.mcpserver import Image, MCPServer
+
+from mcp_bridge.session import TacticalSession
+from tactics.bridge_client import BridgeCommandError, BridgeError, DEFAULT_HOST, DEFAULT_PORT
+
+
+def _ok_result(payload: dict[str, Any], image_path: Path | None = None) -> types.CallToolResult:
+    content: list[types.TextContent | types.ImageContent] = [
+        types.TextContent(type="text", text=json.dumps(payload, ensure_ascii=False))
+    ]
+    if image_path is not None and image_path.is_file():
+        content.append(Image(path=image_path).to_image_content())
+    return types.CallToolResult(content=content, is_error=False)
+
+
+def _err_result(code: str, message: str, detail: Any = None) -> types.CallToolResult:
+    err: dict[str, Any] = {"code": code, "message": message}
+    if detail is not None:
+        err["detail"] = detail
+    return types.CallToolResult(
+        content=[types.TextContent(type="text", text=json.dumps({"ok": False, "error": err}, ensure_ascii=False))],
+        is_error=True,
+    )
+
+
+def create_server(
+    *,
+    host: str = DEFAULT_HOST,
+    port: int = DEFAULT_PORT,
+    data_dir: Path | str | None = None,
+    session: TacticalSession | None = None,
+) -> tuple[MCPServer, TacticalSession]:
+    """Build and wire the 4-tool Kingdom Rush MCPServer instance."""
+    sess = session or TacticalSession(host=host, port=port, data_dir=data_dir)
+    mcp = MCPServer(
+        name="kingdom-rush-tactics",
+        instructions=(
+            "Tactical companion for Kingdom Rush (KR3 Origins). "
+            "Use observe() to inspect battlefield digest (set include_map=True for 2D overlay), "
+            "inspect() for tower topology / stage notes / blackbox attribution, "
+            "act(orders) for fail-fast native gameplay actions while paused, and "
+            "execute(max_seconds, pause_on, gold_trigger) to advance time until the next tactical event."
+        ),
+    )
+
+    @mcp.tool(
+        name="observe",
+        description=(
+            "Read a compact tactical digest of the current battle (lane pressure, top threats, 1s lead strike "
+            "clusters, choke slots, affordable build/upgrade/power options, heroes, abilities, and incremental events). "
+            "Set include_map=True to also return a native 2D tactical overlay image (<=1024px) saved to latest_overlay.png."
+        ),
+    )
+    def observe(
+        include_map: bool = False,
+        since_event_seq: int | None = None,
+    ) -> types.CallToolResult:
+        try:
+            payload, img_path = sess.observe(include_map=include_map, since_event_seq=since_event_seq)
+            return _ok_result(payload, image_path=img_path)
+        except BridgeCommandError as exc:
+            return _err_result(exc.code, exc.message, exc.detail)
+        except BridgeError as exc:
+            return _err_result("BRIDGE_ERROR", str(exc))
+
+    @mcp.tool(
+        name="inspect",
+        description=(
+            "Deep read-only inspection without bloating observe(). "
+            "target: 'topology' (full holder coverage, choke points, rally candidates, lead clusters), "
+            "'tower' (all options & topology for holder_id), 'notes' (dimension-isolated hard facts for this stage), "
+            "'blackbox' (current run attribution), or 'waves' (requires allow_wave_peek=True)."
+        ),
+    )
+    def inspect(
+        target: str = "topology",
+        holder_id: str | None = None,
+        allow_wave_peek: bool = False,
+    ) -> types.CallToolResult:
+        try:
+            payload = sess.inspect(
+                target=target,
+                holder_id=holder_id,
+                allow_wave_peek=allow_wave_peek,
+            )
+            return _ok_result(payload)
+        except BridgeCommandError as exc:
+            return _err_result(exc.code, exc.message, exc.detail)
+        except BridgeError as exc:
+            return _err_result("BRIDGE_ERROR", str(exc))
+
+    @mcp.tool(
+        name="act",
+        description=(
+            "Execute 1 or more native gameplay write orders sequentially (Fail-Fast on first error). "
+            "Allowed cmds: build_tower, upgrade_tower, buy_tower_power, sell_tower, set_rally_point, "
+            "move_hero, cast_ability, send_next_wave, restart_level, set_paused. "
+            "Optional adjustments: short factual notes to attach to stage notes on restart."
+        ),
+    )
+    def act(
+        orders: list[dict[str, Any]],
+        adjustments: list[str] | None = None,
+    ) -> types.CallToolResult:
+        try:
+            payload = sess.act(orders=orders, adjustments=adjustments)
+            if payload.get("ok") is False:
+                return types.CallToolResult(
+                    content=[types.TextContent(type="text", text=json.dumps(payload, ensure_ascii=False))],
+                    is_error=True,
+                )
+            return _ok_result(payload)
+        except BridgeCommandError as exc:
+            return _err_result(exc.code, exc.message, exc.detail)
+        except BridgeError as exc:
+            return _err_result("BRIDGE_ERROR", str(exc))
+
+    @mcp.tool(
+        name="execute",
+        description=(
+            "Configure auto-pause triggers, unpause battle to advance up to max_seconds of simulation time, "
+            "and block until an auto-pause trigger, battle outcome, or popup occurs (guarded by host wall-clock watchdog). "
+            "Returns the fresh observe tactical digest, incremental events, stop_reason, and automatic blackbox attribution "
+            "if victory/defeat occurred."
+        ),
+    )
+    def execute(
+        max_seconds: float = 8.0,
+        pause_on: list[str] | None = None,
+        gold_trigger: int | None = None,
+        hero_low_hp: float | None = None,
+        leak_danger_nodes: float | None = None,
+        include_map: bool = False,
+    ) -> types.CallToolResult:
+        try:
+            payload, img_path = sess.execute(
+                max_seconds=max_seconds,
+                pause_on=pause_on,
+                gold_trigger=gold_trigger,
+                hero_low_hp=hero_low_hp,
+                leak_danger_nodes=leak_danger_nodes,
+                include_map=include_map,
+            )
+            return _ok_result(payload, image_path=img_path)
+        except BridgeCommandError as exc:
+            return _err_result(exc.code, exc.message, exc.detail)
+        except BridgeError as exc:
+            return _err_result("BRIDGE_ERROR", str(exc))
+
+    return mcp, sess
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Kingdom Rush 4-tool MCP Server (stdio).")
+    parser.add_argument("--host", default=DEFAULT_HOST)
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    parser.add_argument(
+        "--data-dir",
+        default=None,
+        help="Sandbox directory for runs/, notes/, and latest_overlay.png",
+    )
+    args = parser.parse_args()
+
+    mcp, sess = create_server(host=args.host, port=args.port, data_dir=args.data_dir)
+    try:
+        mcp.run(transport="stdio")
+    finally:
+        sess.close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
