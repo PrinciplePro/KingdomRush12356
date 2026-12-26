@@ -398,6 +398,62 @@ class TestPhase2TacticsModules(unittest.TestCase):
         # Lead X must advance forward along path 1 (moving right, so lead_x > current_center_x)
         self.assertGreater(top["lead_pos"]["x"], top["current_center"]["x"])
 
+    def test_topology_deduplicates_overlapping_paths_and_ranks_top_chokes(self) -> None:
+        # 1. Six identical/near-identical overlapping logical paths along one straight road:
+        #    deduplicated covered_length stays single-road and NO holder is flagged as choke.
+        straight_paths = [
+            {
+                "path_index": pi,
+                "active": True,
+                "waypoints": [{"x": 0.0, "y": 300.0 + (pi - 3.5) * 2.0}, {"x": 1400.0, "y": 300.0 + (pi - 3.5) * 2.0}],
+            }
+            for pi in range(1, 7)
+        ]
+        straight_towers = [
+            {"id": i, "holder_id": str(i), "pos": {"x": 140.0 + i * 110.0, "y": 340.0}, "range_offset": {"x": 0, "y": 0}}
+            for i in range(1, 11)
+        ]
+        straight_topo = analyze_tower_topology(straight_towers, straight_paths)
+        self.assertEqual(straight_topo["choke_holders"], [])
+        for td in straight_topo["towers"].values():
+            self.assertFalse(td["is_choke_point"])
+            self.assertEqual(td["junction_cells"], 0)
+            self.assertEqual(td["road_components"], 1)
+            # Single-road coverage across 160px range is ~320px, NOT 6x (~1920px)
+            self.assertLess(td["covered_length"], 420.0)
+
+        # 2. Stage-2-like mixed map: 6 logical paths share outer roads and fork/merge around a central loop.
+        mixed_paths = [
+            {"path_index": 1, "active": True, "waypoints": [{"x": 0, "y": 350}, {"x": 450, "y": 350}, {"x": 650, "y": 460}, {"x": 850, "y": 350}, {"x": 1400, "y": 350}]},
+            {"path_index": 2, "active": True, "waypoints": [{"x": 0, "y": 352}, {"x": 450, "y": 352}, {"x": 650, "y": 240}, {"x": 850, "y": 352}, {"x": 1400, "y": 352}]},
+            {"path_index": 3, "active": True, "waypoints": [{"x": 0, "y": 348}, {"x": 450, "y": 348}, {"x": 650, "y": 458}, {"x": 850, "y": 348}, {"x": 1400, "y": 348}]},
+            {"path_index": 4, "active": True, "waypoints": [{"x": 0, "y": 351}, {"x": 450, "y": 351}, {"x": 650, "y": 242}, {"x": 850, "y": 351}, {"x": 1400, "y": 351}]},
+            {"path_index": 5, "active": True, "waypoints": [{"x": 0, "y": 349}, {"x": 450, "y": 349}, {"x": 650, "y": 462}, {"x": 850, "y": 349}, {"x": 1400, "y": 349}]},
+            {"path_index": 6, "active": True, "waypoints": [{"x": 0, "y": 353}, {"x": 450, "y": 353}, {"x": 650, "y": 238}, {"x": 850, "y": 353}, {"x": 1400, "y": 353}]},
+        ]
+        mixed_towers = [
+            {"id": 1, "holder_id": "outer_l1", "pos": {"x": 100, "y": 395}, "range_offset": {"x": 0, "y": 0}},
+            {"id": 2, "holder_id": "outer_l2", "pos": {"x": 200, "y": 395}, "range_offset": {"x": 0, "y": 0}},
+            {"id": 3, "holder_id": "outer_l3", "pos": {"x": 250, "y": 305}, "range_offset": {"x": 0, "y": 0}},
+            {"id": 4, "holder_id": "fork_left", "pos": {"x": 455, "y": 350}, "range_offset": {"x": 0, "y": 0}},
+            {"id": 5, "holder_id": "loop_mid", "pos": {"x": 650, "y": 350}, "range_offset": {"x": 0, "y": 0}},
+            {"id": 6, "holder_id": "merge_right", "pos": {"x": 845, "y": 350}, "range_offset": {"x": 0, "y": 0}},
+            {"id": 7, "holder_id": "outer_r1", "pos": {"x": 1050, "y": 305}, "range_offset": {"x": 0, "y": 0}},
+            {"id": 8, "holder_id": "outer_r2", "pos": {"x": 1150, "y": 395}, "range_offset": {"x": 0, "y": 0}},
+            {"id": 9, "holder_id": "outer_r3", "pos": {"x": 1250, "y": 395}, "range_offset": {"x": 0, "y": 0}},
+            {"id": 10, "holder_id": "outer_r4", "pos": {"x": 1350, "y": 305}, "range_offset": {"x": 0, "y": 0}},
+        ]
+        mixed_topo = analyze_tower_topology(mixed_towers, mixed_paths)
+        chokes = mixed_topo["choke_holders"]
+        self.assertGreaterEqual(len(chokes), 1)
+        self.assertLessEqual(len(chokes), 3)
+        self.assertTrue(set(chokes).issubset({"fork_left", "loop_mid", "merge_right"}))
+        for outer in ("outer_l1", "outer_l2", "outer_l3", "outer_r1", "outer_r2", "outer_r3", "outer_r4"):
+            self.assertFalse(mixed_topo["towers"][outer]["is_choke_point"])
+        # Verify choke_holders are sorted by descending choke_score
+        choke_scores = [mixed_topo["towers"][hk]["choke_score"] for hk in chokes]
+        self.assertEqual(choke_scores, sorted(choke_scores, reverse=True))
+
     def test_blackbox_attribution_and_dimension_isolated_notes(self) -> None:
         state = make_realistic_kr3_state()
         with tempfile.TemporaryDirectory() as td:
