@@ -5,7 +5,7 @@ Strict Semantic Boundary:
 - NEVER exposes arbitrary `run_lua`, shell execution, or raw memory/gold/HP mutation.
 
 Usage:
-    .venv\\Scripts\\python.exe -m mcp_bridge.server --data-dir "D:\\My Coding\\AI-GamePlay-Sandbox\\KRPlay"
+    .venv\\Scripts\\python.exe -m mcp_bridge.server --data-dir "D:\\My Coding\\AI-GamePlay-Sandbox\\KingdomRushPlay"
 """
 
 from __future__ import annotations
@@ -66,7 +66,10 @@ def create_server(
         description=(
             "Read a compact tactical digest of the current battle (lane pressure, skull-flag next_wave preview "
             "with seen/unseen mask, top threats with control/immunity tags, 1s lead strike clusters, choke slots, "
-            "tower refund_gold/soldiers/affordable & shortfall hints, heroes, abilities, notification_open, and incremental events). "
+            "tower block_info/special_actions/refund_gold/soldiers/affordable & shortfall hints, heroes with "
+            "lv/xp_pct/state/idle_sec/near_tower/revive_sec/skills/clones and optional hero_idle_hint, "
+            "abilities, tactical interactables, special mode caps/locked_towers/hero_enabled, "
+            "gui_hidden, notification_open, and incremental events). "
             "Set include_map=True to also return a native 2D tactical overlay image (<=1024px) saved per game_id."
         ),
     )
@@ -88,7 +91,8 @@ def create_server(
             "Deep read-only inspection without bloating observe(). "
             "target: 'topology' (full holder coverage, choke points, rally candidates, lead clusters), "
             "'tower' (all build/upgrade/power options including unaffordable prices, shortfall, and multi-tier range coverage deltas), "
-            "'notes' (dimension-isolated hard facts & observed_waves for this stage), "
+            "'loadout' (opening static dossier: challenge rules/mode/lives_max/tower families, effective & raw star upgrades with cap diffs, self-describing hero cards with combat_profile/progression/localized skills & effective params, and ability upgrade levels), "
+            "'notes' (dimension-isolated hard facts & observed_waves for this stage, plus loadout_changed alert when hero/skills/upgrades changed), "
             "'blackbox' (current run attribution & leak tower snapshots), or 'waves' (requires allow_wave_peek=True)."
         ),
     )
@@ -114,7 +118,9 @@ def create_server(
         description=(
             "Execute 1 or more native gameplay write orders sequentially (Fail-Fast on first error). "
             "Allowed cmds: build_tower, upgrade_tower, buy_tower_power, sell_tower, set_rally_point, "
-            "move_hero, cast_ability, send_next_wave, dismiss_notification, restart_level, set_paused. "
+            "move_hero (supports x,y or near_tower='T#' + optional hero_id), cast_ability, click_entity (entity_id or holder_id/tower_id unblock shortcut, clicks=1..10), "
+            "buy_tower_soldier, buy_tower_attack, point_tower, send_next_wave, dismiss_notification, "
+            "restart_level, set_paused. "
             "Optional adjustments: short factual notes to attach to stage notes on restart."
         ),
     )
@@ -139,10 +145,11 @@ def create_server(
         name="execute",
         description=(
             "Configure auto-pause triggers (pause_on supports wave_start, new_enemy_type, leak_danger, hero_died, "
-            "life_lost, next_wave_ready, path_activated, build_complete; leak_danger supports two-tier warning/critical "
-            "thresholds via leak_danger_nodes / leak_critical_nodes / leak_critical_eta), unpause battle to advance up to "
-            "max_seconds of simulation time, and block until a trigger, battle outcome, or popup occurs. "
-            "Returns the fresh observe tactical digest, incremental events, stop_reason, and automatic blackbox attribution."
+            "hero_ready, hero_level_up, life_lost, tower_blocked, tower_destroyed, next_wave_ready, path_activated, "
+            "build_complete; default includes hero_ready; leak_danger "
+            "supports two-tier warning/critical thresholds via leak_danger_nodes / leak_critical_nodes / leak_critical_eta), "
+            "unpause battle to advance up to max_seconds of simulation time, and block until a trigger, battle outcome, "
+            "cutscene end, or popup occurs. Returns the fresh observe digest, incremental events, stop_reason, and attribution."
         ),
     )
     def execute(

@@ -193,7 +193,11 @@ class KRBridgeClient:
         gold_threshold: float | None = None,
         hero_low_hp: float | None = None,
         hero_died: bool | None = None,
+        hero_ready: bool | None = None,
+        hero_level_up: bool | None = None,
         life_lost: bool | None = None,
+        tower_blocked: bool | None = None,
+        tower_destroyed: bool | None = None,
         next_wave_ready: bool | None = None,
         path_activated: bool | None = None,
         build_complete: bool | None = None,
@@ -222,8 +226,16 @@ class KRBridgeClient:
             params["hero_low_hp"] = float(hero_low_hp)
         if hero_died is not None:
             params["hero_died"] = bool(hero_died)
+        if hero_ready is not None:
+            params["hero_ready"] = bool(hero_ready)
+        if hero_level_up is not None:
+            params["hero_level_up"] = bool(hero_level_up)
         if life_lost is not None:
             params["life_lost"] = bool(life_lost)
+        if tower_blocked is not None:
+            params["tower_blocked"] = bool(tower_blocked)
+        if tower_destroyed is not None:
+            params["tower_destroyed"] = bool(tower_destroyed)
         if next_wave_ready is not None:
             params["next_wave_ready"] = bool(next_wave_ready)
         if path_activated is not None:
@@ -305,12 +317,20 @@ class KRBridgeClient:
 
     def move_hero(
         self,
-        x: float,
-        y: float,
+        x: float | None = None,
+        y: float | None = None,
         *,
         hero_id: int | None = None,
+        near_tower: str | int | None = None,
     ) -> dict[str, Any]:
-        params: dict[str, Any] = {"x": float(x), "y": float(y)}
+        params: dict[str, Any] = {}
+        if x is not None and y is not None:
+            params["x"] = float(x)
+            params["y"] = float(y)
+        elif near_tower is not None:
+            params["near_tower"] = near_tower
+        else:
+            raise ValueError("Must provide either '(x, y)' or 'near_tower'")
         if hero_id is not None:
             params["hero_id"] = hero_id
         return self.request("move_hero", params)
@@ -335,6 +355,68 @@ class KRBridgeClient:
         if y is not None:
             params["y"] = float(y)
         return self.request("cast_ability", params)
+
+    def click_entity(
+        self,
+        *,
+        entity_id: int | None = None,
+        holder_id: int | str | None = None,
+        tower_id: int | None = None,
+        clicks: int = 1,
+    ) -> dict[str, Any]:
+        if entity_id is None and holder_id is None and tower_id is None:
+            raise ValueError("Must provide 'entity_id', 'holder_id', or 'tower_id'")
+        params: dict[str, Any] = {"clicks": int(clicks)}
+        if entity_id is not None:
+            params["entity_id"] = entity_id
+        if holder_id is not None:
+            params["holder_id"] = holder_id
+        if tower_id is not None:
+            params["tower_id"] = tower_id
+        return self.request("click_entity", params)
+
+    def buy_tower_soldier(
+        self,
+        *,
+        tower_id: int | None = None,
+        holder_id: int | str | None = None,
+        soldier: str | None = None,
+    ) -> dict[str, Any]:
+        params = self._tower_target_params(tower_id=tower_id, holder_id=holder_id)
+        if soldier is not None:
+            params["soldier"] = soldier
+        return self.request("buy_tower_soldier", params)
+
+    def buy_tower_attack(
+        self,
+        *,
+        tower_id: int | None = None,
+        holder_id: int | str | None = None,
+        attack_index: int | None = None,
+        x: float | None = None,
+        y: float | None = None,
+    ) -> dict[str, Any]:
+        params = self._tower_target_params(tower_id=tower_id, holder_id=holder_id)
+        if attack_index is not None:
+            params["attack_index"] = int(attack_index)
+        if x is not None:
+            params["x"] = float(x)
+        if y is not None:
+            params["y"] = float(y)
+        return self.request("buy_tower_attack", params)
+
+    def point_tower(
+        self,
+        x: float,
+        y: float,
+        *,
+        tower_id: int | None = None,
+        holder_id: int | str | None = None,
+    ) -> dict[str, Any]:
+        params = self._tower_target_params(tower_id=tower_id, holder_id=holder_id)
+        params["x"] = float(x)
+        params["y"] = float(y)
+        return self.request("point_tower", params)
 
     def send_next_wave(self) -> dict[str, Any]:
         return self.request("send_next_wave")

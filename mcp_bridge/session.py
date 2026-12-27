@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from tactics.advisor import summarize_state
+from tactics.advisor import build_loadout_report, summarize_state
 from tactics.blackbox import BlackboxRecorder
 from tactics.bridge_client import (
     BridgeCommandError,
@@ -16,7 +16,12 @@ from tactics.bridge_client import (
     DEFAULT_PORT,
     KRBridgeClient,
 )
-from tactics.notes import load_note, update_note_from_analysis
+from tactics.notes import (
+    build_loadout_fingerprint,
+    diff_loadout_against_note,
+    load_note,
+    update_note_from_analysis,
+)
 from tactics.topology import (
     _build_sampled_paths,
     analyze_tower_topology,
@@ -36,6 +41,10 @@ ALLOWED_ACT_COMMANDS: frozenset[str] = frozenset(
         "set_rally_point",
         "move_hero",
         "cast_ability",
+        "click_entity",
+        "buy_tower_soldier",
+        "buy_tower_attack",
+        "point_tower",
         "send_next_wave",
         "dismiss_notification",
         "restart_level",
@@ -49,7 +58,11 @@ VALID_PAUSE_ON_EVENTS: frozenset[str] = frozenset(
         "new_enemy_type",
         "leak_danger",
         "hero_died",
+        "hero_ready",
+        "hero_level_up",
         "life_lost",
+        "tower_blocked",
+        "tower_destroyed",
         "next_wave_ready",
         "path_activated",
         "build_complete",
@@ -61,12 +74,21 @@ DEFAULT_PAUSE_ON_EVENTS: tuple[str, ...] = (
     "new_enemy_type",
     "leak_danger",
     "hero_died",
+    "hero_ready",
     "life_lost",
+    "tower_blocked",
+    "tower_destroyed",
     "path_activated",
 )
 
 MAX_ACT_BATCH = 20
 MAX_EXECUTE_SECONDS = 60.0
+
+GAME_DIR_NAMES: dict[str, str] = {
+    "kr1": "KR1",
+    "kr2": "KR2 Frontiers",
+    "kr3": "KR3 Origins",
+}
 
 
 class TacticalSession:
@@ -107,7 +129,7 @@ class TacticalSession:
     def _resolve_game_dirs(self, game_id: str | None = None) -> tuple[Path, Path, Path]:
         gid = self._sanitize_game_id(game_id or self._active_game_id)
         if self._base_data_dir is not None:
-            game_root = self._base_data_dir / gid
+            game_root = self._base_data_dir / GAME_DIR_NAMES.get(gid, gid)
             return (
                 game_root / "runs",
                 game_root / "notes",
@@ -391,11 +413,25 @@ class TacticalSession:
                 ],
             }
 
+        if target_norm == "loadout":
+            if not state.get("battle"):
+                raise BridgeCommandError("NOT_IN_BATTLE", "Cannot inspect loadout outside a battle")
+            return {"target": "loadout", **build_loadout_report(state)}
+
         if target_norm == "notes":
             note = self._load_current_note(state)
             if note is None:
                 raise BridgeCommandError("NOT_IN_BATTLE", "Enter a stage to inspect its dimension-isolated notes")
-            return {"target": "notes", "note": note}
+            cur_loadout = (
+                self._recorder.initial_loadout
+                if (self._recorder is not None and self._recorder.initial_loadout is not None)
+                else build_loadout_fingerprint(state)
+            )
+            out_notes: dict[str, Any] = {"target": "notes", "note": note}
+            loadout_changed = diff_loadout_against_note(note, cur_loadout)
+            if loadout_changed is not None:
+                out_notes["loadout_changed"] = loadout_changed
+            return out_notes
 
         if target_norm == "blackbox":
             if self._recorder is None:
@@ -411,7 +447,7 @@ class TacticalSession:
 
         raise BridgeCommandError(
             "INVALID_INSPECT_TARGET",
-            f"Unsupported inspect target={target!r}; choose from 'topology', 'tower', 'notes', 'blackbox', 'waves'",
+            f"Unsupported inspect target={target!r}; choose from 'topology', 'tower', 'loadout', 'notes', 'blackbox', 'waves'",
         )
 
     # ------------------------------------------------------------------
@@ -627,6 +663,7 @@ class TacticalSession:
             raise BridgeCommandError("NOTIFICATION_OPEN", "In-game notification/tutorial popup is open; dismiss it first")
 
         cursor_before = self._last_event_seq
+        started_gui_hidden = bool(st_pre.get("gui_hidden"))
         tset = set(triggers)
         self._call_bridge(
             "configure_auto_pause",
@@ -635,7 +672,11 @@ class TacticalSession:
             new_enemy_type=("new_enemy_type" in tset),
             leak_danger=("leak_danger" in tset),
             hero_died=("hero_died" in tset),
+            hero_ready=("hero_ready" in tset),
+            hero_level_up=("hero_level_up" in tset),
             life_lost=("life_lost" in tset),
+            tower_blocked=("tower_blocked" in tset),
+            tower_destroyed=("tower_destroyed" in tset),
             next_wave_ready=("next_wave_ready" in tset),
             path_activated=("path_activated" in tset),
             build_complete=("build_complete" in tset),
@@ -677,6 +718,13 @@ class TacticalSession:
                 break
             if not st.get("in_battle"):
                 stop_reason = "left_battle"
+                break
+            if started_gui_hidden and not st.get("gui_hidden"):
+                try:
+                    self._call_bridge("set_paused", True)
+                except BridgeError:
+                    pass
+                stop_reason = "cutscene_ended"
                 break
             if st.get("paused") is True:
                 lap = st.get("last_auto_pause")

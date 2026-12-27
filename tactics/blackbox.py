@@ -11,6 +11,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from tactics.notes import build_loadout_fingerprint
+
 DEFAULT_RUNS_DIR = Path(__file__).resolve().parent.parent / "runs"
 
 
@@ -43,6 +45,7 @@ class BlackboxRecorder:
         self.actions: list[dict[str, Any]] = []
         self.outcome: dict[str, Any] | None = None
         self.last_battle_meta: dict[str, Any] = {}
+        self.initial_loadout: dict[str, Any] | None = None
 
     def record_state(self, state: dict[str, Any]) -> None:
         if state.get("game"):
@@ -65,6 +68,17 @@ class BlackboxRecorder:
             }
             if battle.get("game_outcome") is not None:
                 self.outcome = battle["game_outcome"]
+
+            # Lock initial loadout fingerprint on first frame (or first frame a delayed hero spawns).
+            # Never overwrite after heroes are locked so mid-battle level-ups do not skew the fingerprint.
+            if self.initial_loadout is None:
+                self.initial_loadout = build_loadout_fingerprint(state)
+            elif not self.initial_loadout.get("heroes"):
+                has_real_hero = any(
+                    isinstance(h, dict) and not h.get("is_clone") for h in (state.get("heroes") or [])
+                )
+                if has_real_hero:
+                    self.initial_loadout = build_loadout_fingerprint(state)
 
         if isinstance(state.get("towers"), list):
             built: list[dict[str, Any]] = []
@@ -167,6 +181,8 @@ class BlackboxRecorder:
         """Produce deterministic, hard-fact post-battle attribution."""
         leaks: list[dict[str, Any]] = []
         hero_deaths: list[dict[str, Any]] = []
+        tower_blocks: list[dict[str, Any]] = []
+        tower_destructions: list[dict[str, Any]] = []
         leaks_by_wave: dict[str, int] = {}
         leaks_by_path: dict[str, int] = {}
         leaks_by_enemy: dict[str, dict[str, Any]] = {}
@@ -266,6 +282,32 @@ class BlackboxRecorder:
                 )
                 add_cause("HERO_DIED_DURING_BATTLE")
 
+            elif etype == "tower_blocked":
+                tower_blocks.append(
+                    {
+                        "wave": wave,
+                        "tick": ev.get("tick", 0),
+                        "tower_id": d.get("tower_id"),
+                        "holder_id": d.get("holder_id"),
+                        "template_name": d.get("template_name"),
+                        "block_info": d.get("block_info"),
+                    }
+                )
+                add_cause("TOWER_BLOCKED_DURING_BATTLE")
+
+            elif etype == "tower_destroyed":
+                tower_destructions.append(
+                    {
+                        "wave": wave,
+                        "tick": ev.get("tick", 0),
+                        "tower_id": d.get("tower_id"),
+                        "holder_id": d.get("holder_id"),
+                        "template_name": d.get("template_name"),
+                        "spent": int(d.get("spent") or 0),
+                    }
+                )
+                add_cause("TOWER_DESTROYED_BY_BOSS")
+
         outcome_str = "in_progress"
         stars = 0
         lives_left = self.last_battle_meta.get("lives", 0)
@@ -279,7 +321,7 @@ class BlackboxRecorder:
                 stars = 0
                 lives_left = 0
 
-        return {
+        out: dict[str, Any] = {
             "key": {
                 "game_id": self.game_id,
                 "level_idx": self.level_idx,
@@ -297,6 +339,8 @@ class BlackboxRecorder:
             "leaks_by_path": leaks_by_path,
             "leaks_by_enemy": leaks_by_enemy,
             "hero_deaths": hero_deaths,
+            "tower_blocks": tower_blocks,
+            "tower_destructions": tower_destructions,
             "resource_waste": {
                 "leaks_with_idle_gold_ge_100": leaks_with_idle_gold,
                 "max_idle_gold_at_leak": max_idle_gold_at_leak,
@@ -306,6 +350,9 @@ class BlackboxRecorder:
             "observed_enemies": self.observed_enemies,
             "observed_waves": self.observed_waves,
         }
+        if self.initial_loadout is not None:
+            out["loadout"] = self.initial_loadout
+        return out
 
     def save(self, filename: str | None = None) -> Path:
         self.data_dir.mkdir(parents=True, exist_ok=True)

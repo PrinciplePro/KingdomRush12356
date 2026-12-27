@@ -1054,8 +1054,8 @@ class TestBatch1PythonTacticsAndMCP(unittest.TestCase):
                     r3 = asyncio.run(mcp3.call_tool("observe", {"include_map": True}))
                     self.assertFalse(r1.is_error)
                     self.assertFalse(r3.is_error)
-                    self.assertTrue((sandbox / "kr1" / "latest_overlay.png").is_file())
-                    self.assertTrue((sandbox / "kr3" / "latest_overlay.png").is_file())
+                    self.assertTrue((sandbox / "KR1" / "latest_overlay.png").is_file())
+                    self.assertTrue((sandbox / "KR3 Origins" / "latest_overlay.png").is_file())
                     self.assertFalse((sandbox / "latest_overlay.png").exists())
 
                     # Both trigger defeat -> runs/ and notes/ isolated under kr1/ and kr3/
@@ -1078,10 +1078,10 @@ class TestBatch1PythonTacticsAndMCP(unittest.TestCase):
 
                     attr1 = json.loads(e1.content[0].text)["attribution"]
                     attr3 = json.loads(e3.content[0].text)["attribution"]
-                    self.assertEqual(Path(attr1["note_file"]).parent, sandbox / "kr1" / "notes")
-                    self.assertEqual(Path(attr1["run_file"]).parent, sandbox / "kr1" / "runs")
-                    self.assertEqual(Path(attr3["note_file"]).parent, sandbox / "kr3" / "notes")
-                    self.assertEqual(Path(attr3["run_file"]).parent, sandbox / "kr3" / "runs")
+                    self.assertEqual(Path(attr1["note_file"]).parent, sandbox / "KR1" / "notes")
+                    self.assertEqual(Path(attr1["run_file"]).parent, sandbox / "KR1" / "runs")
+                    self.assertEqual(Path(attr3["note_file"]).parent, sandbox / "KR3 Origins" / "notes")
+                    self.assertEqual(Path(attr3["run_file"]).parent, sandbox / "KR3 Origins" / "runs")
 
                     # Verify new auto_pause params forwarded cleanly to bridge
                     cfg_calls = [p for c, p in mock1.received_cmds if c == "configure_auto_pause"]

@@ -24,8 +24,8 @@ local BridgeCore = load_bridge_core()
 local M = BridgeCore.create({
 	default_game_id = "kr3",
 	ability_specs = {
-		{ slot = 1, key = "power_1", id = "power_1", kind = "spell" },
-		{ slot = 2, key = "power_2", id = "power_2", kind = "reinforcements" },
+		{ slot = 1, key = "power_1", id = "power_1", kind = "spell", upgrade_class = "thunder" },
+		{ slot = 2, key = "power_2", id = "power_2", kind = "reinforcements", upgrade_class = "reinforcements" },
 		{ slot = 3, key = "power_3", id = "power_3", kind = "hero_ultimate" },
 	},
 })

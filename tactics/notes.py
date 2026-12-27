@@ -6,6 +6,7 @@ Isolated strictly by `(game_id, level_idx, level_mode, level_difficulty)` into a
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -85,6 +86,166 @@ def _sanitize_adjustments(adjustments: list[str] | None) -> list[str]:
         if s:
             out.append(s[:MAX_ADJUSTMENT_CHARS])
     return out
+
+
+def build_loadout_fingerprint(state_or_loadout: dict[str, Any]) -> dict[str, Any]:
+    """Compute compact deterministic loadout fingerprint decoupled from in-stage XP/level drift.
+
+    - `stage_reset` (KR1): hashes ONLY deployed hero template IDs (sorted) + effective star upgrades.
+    - `persistent` (KR2/KR3): hashes deployed hero template IDs + initial allocated skill points + effective star upgrades.
+    """
+    if not isinstance(state_or_loadout, dict):
+        state_or_loadout = {}
+
+    # Accept either raw bridge `get_state()` or `build_loadout_report()` dicts
+    is_report = "rules" in state_or_loadout and "upgrades" in state_or_loadout
+    if is_report:
+        game_id = str((state_or_loadout.get("rules") or {}).get("game") or "").lower()
+        raw_upg = (state_or_loadout.get("upgrades") or {}).get("effective") or {}
+        raw_heroes = state_or_loadout.get("heroes") or []
+    else:
+        game_id = str(state_or_loadout.get("game") or "").lower()
+        battle = state_or_loadout.get("battle") or {}
+        upg_tbl = battle.get("upgrades") if isinstance(battle.get("upgrades"), dict) else {}
+        raw_upg = upg_tbl.get("effective") or {}
+        raw_heroes = state_or_loadout.get("heroes") or []
+
+    # Determine progression mode from hero progression metadata (data-driven), fallback to game_id
+    prog_mode: str | None = None
+    non_clone_heroes: list[dict[str, Any]] = []
+    for h in raw_heroes:
+        if not isinstance(h, dict) or h.get("is_clone"):
+            continue
+        non_clone_heroes.append(h)
+        prog = h.get("progression")
+        if prog_mode is None and isinstance(prog, dict) and isinstance(prog.get("mode"), str):
+            prog_mode = prog["mode"]
+    if prog_mode is None:
+        prog_mode = "stage_reset" if game_id == "kr1" else "persistent"
+
+    upgrades_norm: dict[str, int] = {
+        str(k): int(v)
+        for k, v in sorted(raw_upg.items(), key=lambda kv: str(kv[0]))
+        if v is not None
+    }
+
+    heroes_norm: list[dict[str, Any]] = []
+    for h in non_clone_heroes:
+        tpl = str(h.get("template_name") or h.get("template") or "")
+        if not tpl:
+            continue
+        if prog_mode == "stage_reset":
+            # Refinement #1: KR1 heroes reset to Lv1 each stage; omit transient in-stage lv & auto skills.
+            heroes_norm.append({"template": tpl})
+        else:
+            skills_map: dict[str, int] = {}
+            for sk in h.get("skills") or []:
+                if not isinstance(sk, dict):
+                    continue
+                sk_id = str(sk.get("name") or sk.get("id") or "")
+                if not sk_id:
+                    continue
+                sk_lv = int(sk.get("level") if sk.get("level") is not None else (sk.get("lv") or 0))
+                skills_map[sk_id] = sk_lv
+            heroes_norm.append(
+                {
+                    "template": tpl,
+                    "skills": dict(sorted(skills_map.items())),
+                }
+            )
+    heroes_norm.sort(key=lambda item: (item["template"], json.dumps(item, sort_keys=True)))
+
+    canonical = {
+        "mode": prog_mode,
+        "heroes": heroes_norm,
+        "upgrades": upgrades_norm,
+    }
+    blob = json.dumps(canonical, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    sig = hashlib.sha256(blob.encode("utf-8")).hexdigest()[:12]
+    return {
+        "sig": sig,
+        "mode": prog_mode,
+        "heroes": heroes_norm,
+        "upgrades": upgrades_norm,
+    }
+
+
+def diff_loadout_against_note(
+    note: dict[str, Any],
+    current_loadout: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Compare current stage loadout fingerprint against the note's last recorded attempt.
+
+    Backward compatible: legacy note files without `last_loadout` / `loadout_sig` return `None`.
+    """
+    if not isinstance(note, dict) or not isinstance(current_loadout, dict):
+        return None
+    cur_sig = current_loadout.get("sig")
+    if not isinstance(cur_sig, str) or not cur_sig:
+        return None
+
+    prev_loadout = note.get("last_loadout") if isinstance(note.get("last_loadout"), dict) else None
+    prev_sig = prev_loadout.get("sig") if prev_loadout else None
+    if not isinstance(prev_sig, str) or not prev_sig:
+        # Check attempt_history fallback for any recorded loadout_sig
+        for item in reversed(note.get("attempt_history") or []):
+            if isinstance(item, dict) and isinstance(item.get("loadout_sig"), str) and item["loadout_sig"]:
+                prev_sig = item["loadout_sig"]
+                break
+    if not isinstance(prev_sig, str) or not prev_sig:
+        # Legacy note without any loadout fingerprint -> stay silent & 100% compatible
+        return None
+    if prev_sig == cur_sig:
+        return None
+
+    changes: list[str] = []
+    if prev_loadout is not None:
+        prev_heroes = prev_loadout.get("heroes") or []
+        cur_heroes = current_loadout.get("heroes") or []
+        prev_tpls = [str(h.get("template")) for h in prev_heroes if isinstance(h, dict) and h.get("template")]
+        cur_tpls = [str(h.get("template")) for h in cur_heroes if isinstance(h, dict) and h.get("template")]
+        if prev_tpls != cur_tpls:
+            p_str = ",".join(prev_tpls) or "none"
+            c_str = ",".join(cur_tpls) or "none"
+            changes.append(f"hero: {p_str} -> {c_str}")
+        else:
+            for ph, ch in zip(prev_heroes, cur_heroes):
+                if not isinstance(ph, dict) or not isinstance(ch, dict):
+                    continue
+                ps = ph.get("skills") or {}
+                cs = ch.get("skills") or {}
+                if ps != cs:
+                    sk_diffs = []
+                    for sk_id in sorted(set(ps.keys()) | set(cs.keys())):
+                        ov, nv = ps.get(sk_id, 0), cs.get(sk_id, 0)
+                        if ov != nv:
+                            sk_diffs.append(f"{sk_id}:{ov}->{nv}")
+                    if sk_diffs:
+                        changes.append(f"skills({ch.get('template')}): " + ", ".join(sk_diffs))
+
+        prev_upgs = prev_loadout.get("upgrades") or {}
+        cur_upgs = current_loadout.get("upgrades") or {}
+        if prev_upgs != cur_upgs:
+            u_diffs = []
+            for k in sorted(set(prev_upgs.keys()) | set(cur_upgs.keys())):
+                ov, nv = prev_upgs.get(k), cur_upgs.get(k)
+                if ov != nv:
+                    u_diffs.append(f"{k}:{ov}->{nv}")
+            if u_diffs:
+                changes.append("upgrades: " + ", ".join(u_diffs))
+
+    if not changes:
+        changes.append(f"loadout_sig: {prev_sig} -> {cur_sig}")
+
+    return {
+        "previous_sig": prev_sig,
+        "current_sig": cur_sig,
+        "changes": changes,
+        "warning": (
+            "Loadout changed since last attempt; reuse ONLY objective wave/enemy/mechanic facts "
+            "and do NOT copy previous hero positioning."
+        ),
+    }
 
 
 def update_note_from_analysis(
@@ -192,18 +353,24 @@ def update_note_from_analysis(
     )
 
     # Append compact attempt history (bounded, factual)
+    loadout_fp = analysis.get("loadout") if isinstance(analysis.get("loadout"), dict) else None
+    loadout_sig = loadout_fp.get("sig") if loadout_fp and isinstance(loadout_fp.get("sig"), str) else None
+    if loadout_fp is not None and loadout_sig:
+        note["last_loadout"] = loadout_fp
+
     hist = note.setdefault("attempt_history", [])
-    hist.append(
-        {
-            "ts": analysis.get("started_at") or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ"),
-            "outcome": analysis.get("outcome", "unknown"),
-            "stars": stars,
-            "lives_left": int(analysis.get("lives_left") or 0),
-            "total_lives_lost": int(analysis.get("total_lives_lost") or 0),
-            "root_causes": list(analysis.get("root_causes") or []),
-            "adjustments": _sanitize_adjustments(adjustments),
-        }
-    )
+    hist_entry: dict[str, Any] = {
+        "ts": analysis.get("started_at") or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ"),
+        "outcome": analysis.get("outcome", "unknown"),
+        "stars": stars,
+        "lives_left": int(analysis.get("lives_left") or 0),
+        "total_lives_lost": int(analysis.get("total_lives_lost") or 0),
+        "root_causes": list(analysis.get("root_causes") or []),
+        "adjustments": _sanitize_adjustments(adjustments),
+    }
+    if loadout_sig:
+        hist_entry["loadout_sig"] = loadout_sig
+    hist.append(hist_entry)
     if len(hist) > MAX_HISTORY_ITEMS:
         note["attempt_history"] = hist[-MAX_HISTORY_ITEMS:]
 

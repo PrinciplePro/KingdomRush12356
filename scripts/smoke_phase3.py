@@ -13,7 +13,7 @@ Verifies:
    and cleanly resets the battle on the same TCP connection.
 
 Usage:
-    .venv\\Scripts\\python.exe scripts\\smoke_phase3.py --data-dir "D:\\My Coding\\AI-GamePlay-Sandbox\\KRPlay"
+    .venv\\Scripts\\python.exe scripts\\smoke_phase3.py --data-dir "D:\\My Coding\\AI-GamePlay-Sandbox\\KingdomRushPlay"
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ from mcp_bridge.server import create_server
 from tactics.bridge_client import DEFAULT_HOST, DEFAULT_PORT, KRBridgeClient
 
 SLOT_1_PATH = Path(os.environ.get("APPDATA", "")) / "kingdom_rush_origins" / "slot_1.lua"
-DEFAULT_SANDBOX_DIR = Path(r"D:\My Coding\AI-GamePlay-Sandbox\KRPlay")
+DEFAULT_SANDBOX_DIR = Path(r"D:\My Coding\AI-GamePlay-Sandbox\KingdomRushPlay")
 
 
 def sha256_file(path: Path) -> str | None:

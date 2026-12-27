@@ -1,8 +1,9 @@
 -- adapters/love2d_common/bridge_core.lua
 -- Shared LÖVE 0.10.2 / LuaJIT 2.0.4 tactical bridge core for KR1, KR2 (Frontiers), and KR3 (Origins).
 -- Provides non-blocking loopback TCP NDJSON server (127.0.0.1:18770), Slot 1 hard write-guard,
--- ring-buffer battle event_log, 7-trigger auto-pause, 9 native "front-door" write actions with
--- 2-tick paused settlement, notification dismissal, and deferred restart with socket keepalive.
+-- ring-buffer battle event_log, auto-pause (including tower_blocked & tower_destroyed),
+-- native "front-door" write actions (towers, special tower menus, heroes/clones, abilities,
+-- tactical interactable click_entity), multi-page notification dismissal, and deferred restart.
 -- Never writes to game install directories or game save files.
 
 local socket = require("socket")
@@ -11,7 +12,7 @@ local bit = require("bit")
 
 local BRIDGE_HOST = "127.0.0.1"
 local BRIDGE_PORT = 18770
-local BRIDGE_VERSION = "0.4.0-batch1"
+local BRIDGE_VERSION = "0.6.0-patch2.6"
 local MAX_LINE_BYTES = 65536
 local MAX_CLIENTS = 4
 local MAX_COMMANDS_PER_FRAME = 16
@@ -83,8 +84,10 @@ function BridgeCore.create(config)
 		clients = {},
 		initialized = false,
 		signals_registered = false,
+		_signal_handlers = {},
 		last_error = nil,
 		pending_restart = false,
+		_microstep_depth = 0,
 		auto_pause = {
 			enabled = false,
 			wave_start = true,
@@ -96,8 +99,12 @@ function BridgeCore.create(config)
 			max_run_seconds = 0, -- 0 disables simulation-clock timer auto-pause
 			gold_threshold = 0, -- 0 disables gold-threshold auto-pause
 			hero_low_hp = 0, -- (0, 1) fraction (e.g. 0.35); 0 disables
-			hero_died = true, -- triggers when any hero transitions alive -> dead
+			hero_died = true, -- triggers when any non-clone hero transitions alive -> dead
+			hero_ready = true, -- single-shot edge trigger: armed at hp<0.45, fires once at hp>=0.85
+			hero_level_up = false, -- optional pause on hero level-up (event always logged)
 			life_lost = true, -- triggers immediately on any life drop (including multi-life Boss)
+			tower_blocked = true, -- edge-triggered when any built tower gets blocked (0 -> >0 or new blocker)
+			tower_destroyed = true, -- triggers immediately when a Boss destroys a tower (never on player sell)
 			next_wave_ready = false, -- edge-triggered once per wave (>1) when skull flag appears
 			path_activated = true, -- edge-triggered when an inactive path activates mid-battle
 			build_complete = false, -- edge-triggered when build_animation finishes into a tower
@@ -111,8 +118,14 @@ function BridgeCore.create(config)
 			leak_alert_tier = {},
 			hero_dead_state = {},
 			hero_low_hp_alerted = {},
+			hero_ready_armed = {},
+			hero_idle_since = {},
+			hero_last_level = {},
+			hero_level_up_pending = nil,
 			gold_threshold_armed = true,
 			life_lost_pending = nil,
+			tower_destroyed_pending = nil,
+			blocked_towers = {},
 			last_wave_ready_idx = 1,
 			active_paths = nil,
 			constructing_holders = {},
@@ -290,6 +303,13 @@ function BridgeCore.create(config)
 		return false
 	end
 
+	local function is_gui_hidden(g)
+		if not g or type(g.game_gui) ~= "table" then
+			return false
+		end
+		return g.game_gui.manual_gui_hide == true
+	end
+
 	local function serialize_game_outcome(outcome)
 		if outcome == nil then
 			return nil
@@ -358,6 +378,9 @@ function BridgeCore.create(config)
 		if (not opts.allow_pause_menu) and is_pause_menu_open(g) then
 			return false, "PAUSE_MENU_OPEN", "Write blocked: native ESC pause menu is open"
 		end
+		if (not opts.allow_gui_hidden) and is_gui_hidden(g) then
+			return false, "GUI_HIDDEN", "Write blocked: Boss cutscene/hide-gui is active"
+		end
 		return true, nil, nil, g
 	end
 
@@ -370,14 +393,21 @@ function BridgeCore.create(config)
 		M.tracker.leak_alert_tier = {}
 		M.tracker.hero_dead_state = {}
 		M.tracker.hero_low_hp_alerted = {}
+		M.tracker.hero_ready_armed = {}
+		M.tracker.hero_idle_since = {}
+		M.tracker.hero_last_level = {}
+		M.tracker.hero_level_up_pending = nil
 		M.tracker.gold_threshold_armed = true
 		M.tracker.life_lost_pending = nil
+		M.tracker.tower_destroyed_pending = nil
+		M.tracker.blocked_towers = {}
 		M.tracker.last_wave_ready_idx = 1
 		M.tracker.active_paths = nil
 		M.tracker.constructing_holders = {}
 		M.tracker.run_start_tick_ts = nil
 		M.tracker.was_paused = true
 		M.tracker.last_auto_pause = nil
+		M._microstep_depth = 0
 		clear_events()
 		if reason then
 			log_msg("info", "Tracker & event_log reset (%s)", tostring(reason))
@@ -595,18 +625,187 @@ function BridgeCore.create(config)
 		return out
 	end
 
-	local function serialize_tower(e, store)
+	local function collect_locked_towers_list(store)
+		local out = {}
+		local seen = {}
+		local function add_from(tbl)
+			if type(tbl) ~= "table" then
+				return
+			end
+			for _, v in pairs(tbl) do
+				if type(v) == "string" and #v > 0 and not seen[v] then
+					seen[v] = true
+					table.insert(out, v)
+				end
+			end
+		end
+		if type(store) == "table" then
+			if type(store.level) == "table" then
+				add_from(store.level.locked_towers)
+			end
+			add_from(store.locked_towers)
+		end
+		table.sort(out)
+		return out
+	end
+
+	local function is_click_proxy_member(tower, mod)
+		if type(tower) ~= "table" or type(tower.ui) ~= "table" or type(tower.ui.click_proxies) ~= "table" then
+			return false, false
+		end
+		local has_table = true
+		for _, p in pairs(tower.ui.click_proxies) do
+			if p == mod or (type(p) == "table" and mod ~= nil and p.id ~= nil and p.id == mod.id) then
+				return true, has_table
+			end
+		end
+		return false, has_table
+	end
+
+	local function is_modifier_clickable_on_tower(mod, tower)
+		if type(mod) ~= "table" or type(mod.ui) ~= "table" or mod.ui.can_click ~= true then
+			return false
+		end
+		if type(tower) ~= "table" or type(tower.tower) ~= "table" or tower.tower.blocked ~= true then
+			return false
+		end
+		local in_proxies, has_proxies = is_click_proxy_member(tower, mod)
+		if has_proxies then
+			return in_proxies
+		end
+		return finite_num(mod.required_clicks) ~= nil
+	end
+
+	local function is_likely_tower_blocker_template(tname)
+		if type(tname) ~= "string" then
+			return false
+		end
+		local lc = string.lower(tname)
+		return string.find(lc, "block", 1, true) ~= nil
+			or string.find(lc, "tower_remove", 1, true) ~= nil
+			or string.find(lc, "jt_tower", 1, true) ~= nil
+			or string.find(lc, "veznan_tower", 1, true) ~= nil
+			or string.find(lc, "blackburn_tower", 1, true) ~= nil
+			or string.find(lc, "tentacle", 1, true) ~= nil
+			or string.find(lc, "web", 1, true) ~= nil
+			or string.find(lc, "freeze", 1, true) ~= nil
+			or string.find(lc, "ainyl", 1, true) ~= nil
+	end
+
+	local function collect_tower_blockers(store)
+		local by_tower = {}
+		if type(store) ~= "table" or type(store.entities) ~= "table" then
+			return by_tower
+		end
+		for _, m in pairs(store.entities) do
+			if type(m) == "table" and type(m.modifier) == "table" and m.modifier.target_id ~= nil then
+				local tid = m.modifier.target_id
+				local tgt = store.entities[tid]
+				if type(tgt) == "table" and type(tgt.tower) == "table" and tgt.tower.blocked == true then
+					local list = by_tower[tid]
+					if not list then
+						list = {}
+						by_tower[tid] = list
+					end
+					table.insert(list, m)
+				end
+			end
+		end
+		for _, list in pairs(by_tower) do
+			table.sort(list, function(a, b)
+				return (tonumber(a.id) or 0) < (tonumber(b.id) or 0)
+			end)
+		end
+		return by_tower
+	end
+
+	local function build_tower_block_info(e, store, mods)
+		local t = type(e.tower) == "table" and e.tower or {}
+		if t.blocked ~= true then
+			return nil, {}
+		end
+		local clickable_mods = {}
+		local named_mods = {}
+		local all_blockers = {}
+		if type(mods) == "table" then
+			for _, m in ipairs(mods) do
+				if is_modifier_clickable_on_tower(m, e) then
+					table.insert(clickable_mods, m)
+					table.insert(all_blockers, m)
+				elseif finite_num(m.required_clicks) ~= nil or is_likely_tower_blocker_template(m.template_name) then
+					table.insert(named_mods, m)
+					table.insert(all_blockers, m)
+				end
+			end
+			if #all_blockers == 0 then
+				all_blockers = mods
+			end
+		end
+		local primary = clickable_mods[1] or named_mods[1] or all_blockers[1]
+		local now_ts = finite_num(store.tick_ts) or 0
+		local clickable = (#clickable_mods > 0)
+		local id_set = {}
+		for _, m in ipairs(all_blockers) do
+			if m.id ~= nil then
+				id_set[m.id] = true
+			end
+		end
+
+		local rem_sec = nil
+		if type(primary) == "table" and type(primary.modifier) == "table" then
+			local m_ts = finite_num(primary.modifier.ts)
+			local m_dur = finite_num(primary.modifier.duration)
+			if m_ts ~= nil and m_dur ~= nil and m_dur > 0 then
+				rem_sec = round2(math.max(0, (m_ts + m_dur) - now_ts))
+			end
+		end
+
+		local info = {
+			block_count = finite_num(t.block_count) or math.max(1, #all_blockers),
+			clickable = clickable,
+		}
+		if type(primary) == "table" then
+			info.blocker_id = primary.id
+			info.template_name = primary.template_name
+			local req_c = finite_num(primary.required_clicks)
+			if req_c ~= nil then
+				info.required_clicks = req_c
+			end
+			if rem_sec ~= nil then
+				info.remaining_sec = rem_sec
+			end
+		end
+		return info, id_set
+	end
+
+	local function count_barrack_soldiers(barrack)
+		if type(barrack) ~= "table" or type(barrack.soldiers) ~= "table" then
+			return 0
+		end
+		local cnt = 0
+		for _, s in pairs(barrack.soldiers) do
+			if type(s) == "table" then
+				cnt = cnt + 1
+			end
+		end
+		return cnt
+	end
+
+	local function serialize_tower(e, store, blockers_by_tower)
 		local tower_menus = safe_require("data.tower_menus_data")
 		local entity_db = safe_require("entity_db")
 		local gold = finite_num(store.player_gold) or 0
+		local now_ts = finite_num(store.tick_ts) or 0
 
 		local t = e.tower
 		local is_holder = (e.tower_holder ~= nil)
 		local holder_tbl = (type(e.tower_holder) == "table") and e.tower_holder or nil
 		local constructing = (t.type == "build_animation")
+		local tower_is_blocked = (t.blocked == true)
 		local build_options = {}
 		local upgrade_options = {}
 		local power_options = {}
+		local special_options = {}
 
 		local menu_items = nil
 		if type(tower_menus) == "table" and t.type ~= nil and t.level ~= nil then
@@ -626,7 +825,7 @@ function BridgeCore.create(config)
 									template = arg,
 									target_template = target_name or arg,
 									price = price,
-									affordable = (price ~= nil and gold >= price) or false,
+									affordable = (not tower_is_blocked and price ~= nil and gold >= price) or false,
 									place = item.place,
 								}
 								if target_range ~= nil then
@@ -668,13 +867,135 @@ function BridgeCore.create(config)
 									max_level = max_lvl,
 									maxed = maxed,
 									price = price,
-									affordable = (not maxed and price ~= nil and gold >= price) or false,
+									affordable = (not tower_is_blocked and not maxed and price ~= nil and gold >= price) or false,
 									place = item.place,
 								})
 							end
+						elseif act == "tw_buy_soldier" and type(arg) == "string" then
+							local price = nil
+							if entity_db and type(entity_db.get_template) == "function" then
+								local ok_s, stpl = pcall(entity_db.get_template, entity_db, arg)
+								if ok_s and type(stpl) == "table" and type(stpl.unit) == "table" then
+									price = finite_num(stpl.unit.price)
+								end
+							end
+							local b = type(e.barrack) == "table" and e.barrack or nil
+							local cur_s = count_barrack_soldiers(b)
+							local max_s = (b and finite_num(b.max_soldiers)) or 0
+							local busy = (b ~= nil and b.unit_bought ~= nil)
+							local reason = nil
+							if tower_is_blocked then
+								reason = "TOWER_BLOCKED"
+							elseif b == nil then
+								reason = "ACTION_UNAVAILABLE"
+							elseif busy then
+								reason = "TOWER_BUSY"
+							elseif max_s > 0 and cur_s >= max_s then
+								reason = "BARRACK_FULL"
+							elseif price ~= nil and gold < price then
+								reason = "INSUFFICIENT_GOLD"
+							end
+							local ready = (reason == nil or reason == "INSUFFICIENT_GOLD")
+							table.insert(special_options, {
+								action = "buy_tower_soldier",
+								menu_action = act,
+								soldier = arg,
+								price = price,
+								soldiers_current = cur_s,
+								soldiers_max = max_s,
+								ready = ready,
+								affordable = (reason == nil and price ~= nil),
+								reason = reason,
+								place = item.place,
+							})
+						elseif act == "tw_buy_attack" then
+							local arg_idx = tonumber(arg)
+							local atk = (arg_idx ~= nil and type(e.attacks) == "table" and type(e.attacks.list) == "table")
+								and e.attacks.list[arg_idx] or nil
+							local price = (type(atk) == "table") and finite_num(atk.price) or nil
+							local us = type(e.user_selection) == "table" and e.user_selection or nil
+							local needs_point = not (us ~= nil and us.ignore_point == true)
+							local can_select = not (type(e.ui) == "table" and e.ui.can_select == false)
+							local cd_total = (type(atk) == "table") and finite_num(atk.cooldown) or nil
+							local cd_rem = nil
+							if cd_total ~= nil and cd_total > 0 and type(atk) == "table" then
+								local ts = finite_num(atk.ts)
+								if ts ~= nil then
+									cd_rem = math.max(0, cd_total - (now_ts - ts))
+								else
+									cd_rem = 0
+								end
+							end
+							local reason = nil
+							if tower_is_blocked then
+								reason = "TOWER_BLOCKED"
+							elseif us == nil or type(atk) ~= "table" then
+								reason = "ACTION_UNAVAILABLE"
+							elseif (not can_select) or us.arg ~= nil or us.new_pos ~= nil then
+								reason = "TOWER_BUSY"
+							elseif cd_rem ~= nil and cd_rem > 0.05 then
+								reason = "ON_COOLDOWN"
+							elseif price ~= nil and gold < price then
+								reason = "INSUFFICIENT_GOLD"
+							end
+							local ready = (reason == nil or reason == "INSUFFICIENT_GOLD")
+							local sopt = {
+								action = "buy_tower_attack",
+								menu_action = act,
+								attack_index = arg_idx,
+								price = price,
+								needs_point = needs_point,
+								ready = ready,
+								affordable = (reason == nil and price ~= nil),
+								reason = reason,
+								place = item.place,
+							}
+							if cd_rem ~= nil and cd_rem > 0.05 then
+								sopt.cooldown_remaining = round2(cd_rem)
+							end
+							if cd_total ~= nil and cd_total > 0 then
+								sopt.cooldown_total = round2(cd_total)
+							end
+							table.insert(special_options, sopt)
+						elseif act == "tw_point" then
+							local us = type(e.user_selection) == "table" and e.user_selection or nil
+							local needs_point = not (us ~= nil and us.ignore_point == true)
+							local atk = (type(e.attacks) == "table" and type(e.attacks.list) == "table")
+								and e.attacks.list[1] or nil
+							local cd_total = (type(atk) == "table") and finite_num(atk.cooldown) or nil
+							local cd_rem = nil
+							if cd_total ~= nil and cd_total > 0 and type(atk) == "table" then
+								local ts = finite_num(atk.ts)
+								if ts ~= nil then
+									cd_rem = math.max(0, cd_total - (now_ts - ts))
+								end
+							end
+							local ray_locked = (type(e.powers) == "table" and type(e.powers.ray) == "table"
+								and (finite_num(e.powers.ray.level) or 0) <= 0)
+							local reason = nil
+							if tower_is_blocked then
+								reason = "TOWER_BLOCKED"
+							elseif us == nil then
+								reason = "ACTION_UNAVAILABLE"
+							elseif us.allowed ~= true then
+								reason = ray_locked and "POWER_LOCKED" or "ON_COOLDOWN"
+							end
+							local sopt = {
+								action = "point_tower",
+								menu_action = act,
+								needs_point = needs_point,
+								ready = (reason == nil),
+								reason = reason,
+								place = item.place,
+							}
+							if reason == "ON_COOLDOWN" and cd_rem ~= nil and cd_rem > 0.05 then
+								sopt.cooldown_remaining = round2(cd_rem)
+							end
+							if cd_total ~= nil and cd_total > 0 then
+								sopt.cooldown_total = round2(cd_total)
+							end
+							table.insert(special_options, sopt)
 						end
-						-- Other game-specific menu actions (tw_sell, tw_rally, tw_none, tw_point, tw_buy_soldier, tw_buy_attack)
-						-- are handled via component/power inspection or safely skipped here.
 					end
 				end
 			end
@@ -719,7 +1040,17 @@ function BridgeCore.create(config)
 			end
 		end
 
-		return {
+		local block_info = nil
+		if tower_is_blocked and not is_holder then
+			local mods = (type(blockers_by_tower) == "table") and blockers_by_tower[e.id] or nil
+			if mods == nil and blockers_by_tower == nil then
+				local fresh_map = collect_tower_blockers(store)
+				mods = fresh_map[e.id]
+			end
+			block_info = build_tower_block_info(e, store, mods)
+		end
+
+		local out = {
 			id = e.id,
 			holder_id = t.holder_id,
 			template_name = e.template_name,
@@ -728,7 +1059,7 @@ function BridgeCore.create(config)
 			is_holder = is_holder,
 			constructing = constructing,
 			build_name = constructing and e.build_name or nil,
-			blocked = (holder_tbl ~= nil and holder_tbl.blocked == true) or false,
+			blocked = tower_is_blocked or (holder_tbl ~= nil and holder_tbl.blocked == true) or false,
 			pos = type(e.pos) == "table" and { x = round2(e.pos.x), y = round2(e.pos.y) } or nil,
 			spent = spent,
 			refund_gold = refund_gold,
@@ -743,6 +1074,13 @@ function BridgeCore.create(config)
 			upgrade_options = upgrade_options,
 			power_options = power_options,
 		}
+		if block_info ~= nil then
+			out.block_info = block_info
+		end
+		if #special_options > 0 then
+			out.special_options = special_options
+		end
+		return out
 	end
 
 	local function collect_towers(store)
@@ -750,15 +1088,192 @@ function BridgeCore.create(config)
 		if type(store.entities) ~= "table" then
 			return towers
 		end
+		local blockers_by_tower = collect_tower_blockers(store)
 		for _, e in pairs(store.entities) do
 			if type(e) == "table" and type(e.tower) == "table" then
-				table.insert(towers, serialize_tower(e, store))
+				table.insert(towers, serialize_tower(e, store, blockers_by_tower))
 			end
 		end
 		table.sort(towers, function(a, b)
 			return (tonumber(a.holder_id) or tonumber(a.id) or 0) < (tonumber(b.holder_id) or tonumber(b.id) or 0)
 		end)
 		return towers
+	end
+
+	-- Strict allowlist classifier for tactical clickable entities (verified from KR1/KR2/KR3 bytecode).
+	-- Never matches normal towers, heroes, soldiers, normal enemies, or cosmetic Easter-egg decals.
+	local function classify_interactable(e, store)
+		if type(e) ~= "table" or e.id == nil then
+			return nil
+		end
+		if type(e.ui) ~= "table" or e.ui.can_click ~= true then
+			return nil
+		end
+		-- Hard exclusions: non-interactable core actors & cosmetic Easter-egg decals
+		if e.tower ~= nil or e.tower_holder ~= nil or e.hero ~= nil or e.soldier ~= nil then
+			return nil
+		end
+		if e.delayed_play ~= nil or e.click_play ~= nil then
+			return nil
+		end
+
+		local pos = type(e.pos) == "table" and { x = round2(e.pos.x), y = round2(e.pos.y) } or nil
+		local now_ts = finite_num(store.tick_ts) or 0
+		local cur_wave = finite_num(store.wave_group_number) or 0
+		local tname = type(e.template_name) == "string" and e.template_name or ""
+
+		-- 1. Click-to-unblock tower modifiers (KR1 mod_jt_tower, mod_veznan_tower)
+		if type(e.modifier) == "table" and e.modifier.target_id ~= nil then
+			local tgt = type(store.entities) == "table" and store.entities[e.modifier.target_id] or nil
+			if is_modifier_clickable_on_tower(e, tgt) then
+				local entry = {
+					id = e.id,
+					template_name = e.template_name,
+					kind = "tower_unblock",
+					ready = true,
+					target_tower_id = tgt.id,
+					target_holder_id = tgt.tower.holder_id,
+					pos = pos or (type(tgt.pos) == "table" and { x = round2(tgt.pos.x), y = round2(tgt.pos.y) } or nil),
+				}
+				local req_c = finite_num(e.required_clicks)
+				if req_c ~= nil then
+					entry.required_clicks = req_c
+				end
+				return entry
+			end
+			return nil
+		end
+
+		-- 2. Interruptible bosses & click-kill enemies (KR3 enemy_mactans, KR1 eb_jt dying, KR1 enemy_sheep)
+		if e.enemy ~= nil then
+			local dead = (type(e.health) == "table" and e.health.dead == true)
+			if tname == "enemy_mactans" then
+				if (not dead) and e.ui.clicked ~= true then
+					return {
+						id = e.id,
+						template_name = e.template_name,
+						kind = "boss_interrupt",
+						ready = true,
+						pos = pos,
+					}
+				end
+				return nil
+			end
+			if tname == "eb_jt" and e.dying == true and e.ui.clicked ~= true then
+				return {
+					id = e.id,
+					template_name = e.template_name,
+					kind = "boss_interrupt",
+					ready = true,
+					pos = pos,
+				}
+			end
+			local ctd = finite_num(e.clicks_to_destroy)
+			if ctd ~= nil and not dead then
+				return {
+					id = e.id,
+					template_name = e.template_name,
+					kind = "click_enemy",
+					ready = true,
+					required_clicks = ctd,
+					pos = pos,
+				}
+			end
+			return nil
+		end
+
+		-- 3. KR3 clickable plants & arcane crystal (note: crystal_unstable lacks ui and is excluded by Gate 1)
+		local is_plant = (type(e.plant) == "table")
+		local is_crystal = (type(e.crystal) == "table" or tname == "crystal_arcane")
+		if is_plant or is_crystal then
+			if is_plant and e.plant.blocked == true then
+				return nil
+			end
+			local wave_ok = (cur_wave >= 1) or (e.force_ready == true)
+			local sprite_name = (type(e.render) == "table" and type(e.render.sprites) == "table"
+				and type(e.render.sprites[1]) == "table" and type(e.render.sprites[1].name) == "string")
+				and e.render.sprites[1].name or nil
+			local cd_rem = nil
+			local atk = (type(e.custom_attack) == "table" and e.custom_attack)
+				or (type(e.attacks) == "table" and type(e.attacks.list) == "table" and e.attacks.list[1])
+				or nil
+			if type(atk) == "table" then
+				local cd_total = finite_num(atk.cooldown)
+				local ts = finite_num(atk.ts)
+				if cd_total ~= nil and cd_total > 0 and ts ~= nil then
+					cd_rem = math.max(0, cd_total - (now_ts - ts))
+				end
+			end
+			local ready = wave_ok
+			if ready and sprite_name ~= nil then
+				ready = (sprite_name == "idle" or sprite_name == "ready")
+			elseif ready and cd_rem ~= nil then
+				ready = (cd_rem <= 0.05)
+			end
+			if e.ui.clicked == true then
+				ready = false
+			end
+			local entry = {
+				id = e.id,
+				template_name = e.template_name,
+				kind = "map_mechanic",
+				ready = ready,
+				pos = pos,
+			}
+			if (not ready) and cd_rem ~= nil and cd_rem > 0.05 then
+				entry.cooldown_remaining = round2(cd_rem)
+			end
+			return entry
+		end
+
+		-- 4. KR2 dragon gold steal button (P#151) & L11 puzzle buttons
+		if tname == "button_steal_dragon_gold" then
+			if e.already_stolen == true then
+				return nil
+			end
+			local ready = (e.dragon == nil or e.dragon.can_steal_gold == true) and (e.ui.clicked ~= true)
+			return {
+				id = e.id,
+				template_name = e.template_name,
+				kind = "map_mechanic",
+				ready = ready,
+				pos = pos,
+			}
+		end
+		if string.sub(tname, 1, 13) == "puzzle_button" then
+			return {
+				id = e.id,
+				template_name = e.template_name,
+				kind = "map_mechanic",
+				ready = (e.ui.clicked ~= true),
+				pos = pos,
+			}
+		end
+
+		return nil
+	end
+
+	local function collect_interactables(store)
+		if type(store) ~= "table" or type(store.entities) ~= "table" then
+			return nil
+		end
+		local items = {}
+		for _, e in pairs(store.entities) do
+			local info = classify_interactable(e, store)
+			if info ~= nil then
+				table.insert(items, info)
+			end
+		end
+		if #items == 0 then
+			return nil
+		end
+		table.sort(items, function(a, b)
+			if a.kind ~= b.kind then
+				return a.kind < b.kind
+			end
+			return (tonumber(a.id) or 0) < (tonumber(b.id) or 0)
+		end)
+		return items
 	end
 
 	local function find_tower_entity(store, params)
@@ -821,11 +1336,21 @@ function BridgeCore.create(config)
 		return nil
 	end
 
+	local function is_hero_clone(h)
+		if type(h) ~= "table" then
+			return false
+		end
+		return (type(h.clone) == "table") or (h.template_name == "hero_durax_clone")
+	end
+
 	local function collect_hero_entities(g)
 		local store = g.store
 		local hero_entities = {}
 		local seen = {}
 
+		-- Always union game_gui:list_heroes() AND store.entities (e.hero ~= nil).
+		-- Verified: game_gui:list_heroes() only scans pending_inserts / registered GUI heroes,
+		-- missing runtime-spawned hero clones like KR3 hero_durax_clone in store.entities.
 		if type(g.game_gui) == "table" and type(g.game_gui.list_heroes) == "function" then
 			local ok, list = pcall(g.game_gui.list_heroes, g.game_gui)
 			if ok and type(list) == "table" then
@@ -838,7 +1363,7 @@ function BridgeCore.create(config)
 			end
 		end
 
-		if #hero_entities == 0 and type(store.entities) == "table" then
+		if type(store) == "table" and type(store.entities) == "table" then
 			for _, e in pairs(store.entities) do
 				if type(e) == "table" and e.hero ~= nil and e.id ~= nil and not seen[e.id] then
 					seen[e.id] = true
@@ -846,6 +1371,16 @@ function BridgeCore.create(config)
 				end
 			end
 		end
+
+		-- Sort primary heroes before clones, then by numeric entity id for deterministic indexing.
+		table.sort(hero_entities, function(a, b)
+			local ac = is_hero_clone(a)
+			local bc = is_hero_clone(b)
+			if ac ~= bc then
+				return not ac
+			end
+			return (tonumber(a.id) or 0) < (tonumber(b.id) or 0)
+		end)
 		return hero_entities
 	end
 
@@ -869,19 +1404,941 @@ function BridgeCore.create(config)
 		return list[1]
 	end
 
+	local function norm_skill_key(s)
+		if type(s) ~= "string" then
+			return ""
+		end
+		return string.gsub(string.lower(s), "_", "")
+	end
+
+	local function skill_key_matches(sname, cand)
+		local a = norm_skill_key(sname)
+		local b = norm_skill_key(cand)
+		if #a == 0 or #b == 0 then
+			return false
+		end
+		if a == b then
+			return true
+		end
+		if #a >= 5 and #b >= 5 then
+			if string.sub(a, 1, #b) == b or string.sub(b, 1, #a) == a then
+				return true
+			end
+		end
+		-- Handles Ironhide's KR3 typo `crystallites` vs `cristallites`
+		if #a == #b and #a >= 8 and string.sub(a, 1, 2) == string.sub(b, 1, 2)
+			and string.sub(a, -5) == string.sub(b, -5) then
+			return true
+		end
+		-- Generic underscore-delimited word matching (e.g. `tar` <-> `bomb_tar_bolin`,
+		-- `mines` <-> `bomb_mine_bolin`, `tower_buff` <-> `buff_towers`/`mod_denas_tower`)
+		local function split_words(raw)
+			local words = {}
+			if type(raw) ~= "string" then
+				return words
+			end
+			-- Split camelCase and underscores into lowercase singularized stems
+			local spaced = string.gsub(raw, "([a-z])([A-Z])", "%1_%2")
+			for w in string.gmatch(string.lower(spaced), "[a-z0-9]+") do
+				if #w >= 3 and w ~= "mod" and w ~= "bomb" and w ~= "aura" and w ~= "bullet"
+					and w ~= "soldier" and w ~= "hero" and w ~= "shoot" and w ~= "attack" then
+					local stem = (#w >= 4 and string.sub(w, -1) == "s") and string.sub(w, 1, -2) or w
+					words[stem] = true
+				end
+			end
+			return words
+		end
+		local wa = split_words(sname)
+		local wb = split_words(cand)
+		local overlap = 0
+		local a_cnt = 0
+		for w, _ in pairs(wa) do
+			a_cnt = a_cnt + 1
+			if wb[w] then
+				overlap = overlap + 1
+			end
+		end
+		if a_cnt > 0 and overlap > 0 then
+			-- Require full match for 1-word skills (e.g. `tar`, `mines`) or >=2 shared words (e.g. `tower_buff` <-> `buff_towers`)
+			if a_cnt == 1 or overlap >= 2 then
+				return true
+			end
+		end
+		return false
+	end
+
+	local function truncate_utf8(s, max_chars)
+		local chars = 0
+		local i = 1
+		local len = #s
+		while i <= len do
+			local b = string.byte(s, i)
+			local step = (b >= 240 and 4) or (b >= 224 and 3) or (b >= 192 and 2) or 1
+			chars = chars + 1
+			if chars > max_chars then
+				return string.sub(s, 1, i - 1) .. "..."
+			end
+			i = i + step
+		end
+		return s
+	end
+
+	local function clean_desc_text(raw, max_chars)
+		if type(raw) ~= "string" or #raw == 0 then
+			return nil
+		end
+		local s = string.gsub(raw, "[\r\n\t]+", " ")
+		s = string.gsub(s, "%%%%", "%%")
+		s = string.gsub(s, "%%[sdif]", "")
+		s = string.gsub(s, "%s+", " ")
+		s = string.gsub(s, "^%s+", "")
+		s = string.gsub(s, "%s+$", "")
+		if #s == 0 then
+			return nil
+		end
+		return truncate_utf8(s, max_chars or 110)
+	end
+
+	local function lookup_i18n_msg(key)
+		if type(key) ~= "string" or #key == 0 then
+			return nil
+		end
+		local i18n = safe_require("i18n")
+		if type(i18n) ~= "table" or type(i18n.msgs) ~= "table" then
+			return nil
+		end
+		local cur_loc = i18n.current_locale
+		if cur_loc and type(i18n.msgs[cur_loc]) == "table" and type(i18n.msgs[cur_loc][key]) == "string" then
+			return i18n.msgs[cur_loc][key]
+		end
+		local def_loc = i18n.default_locale or "en"
+		if type(i18n.msgs[def_loc]) == "table" and type(i18n.msgs[def_loc][key]) == "string" then
+			return i18n.msgs[def_loc][key]
+		end
+		if type(i18n.msgs.en) == "table" and type(i18n.msgs.en[key]) == "string" then
+			return i18n.msgs.en[key]
+		end
+		return nil
+	end
+
+	local function pick_level_val(v, eff_lv)
+		if type(v) == "number" then
+			return finite_num(v)
+		end
+		if type(v) ~= "table" then
+			return nil
+		end
+		local direct = finite_num(v[eff_lv])
+		if direct ~= nil then
+			return direct
+		end
+		if eff_lv == 0 then
+			local z = finite_num(v[0])
+			if z ~= nil then
+				return z
+			end
+		end
+		local clamped = math.max(1, eff_lv)
+		local cval = finite_num(v[clamped])
+		if cval ~= nil then
+			return cval
+		end
+		return finite_num(v[1])
+	end
+
+	local function get_entity_template_safe(entity_db, name)
+		if not entity_db or type(name) ~= "string" or #name == 0 then
+			return nil
+		end
+		if type(entity_db.get_template) == "function" then
+			local ok, tpl = pcall(entity_db.get_template, entity_db, name)
+			if ok and type(tpl) == "table" then
+				return tpl
+			end
+		end
+		if type(entity_db.entities) == "table" and type(entity_db.entities[name]) == "table" then
+			return entity_db.entities[name]
+		end
+		return nil
+	end
+
+	local function resolve_hero_progression(h, clone_flag)
+		local gs = safe_require("game_settings")
+		local mode = "persistent"
+		if type(gs) == "table" and gs.hero_xp_ephemeral ~= nil then
+			mode = (gs.hero_xp_ephemeral == true) and "stage_reset" or "persistent"
+		elseif type(h.hero) == "table" and type(h.hero.skills) == "table" then
+			for _, sk in pairs(h.hero.skills) do
+				if type(sk) == "table" and type(sk.xp_level_steps) == "table" then
+					mode = "stage_reset"
+					break
+				end
+			end
+		end
+
+		local thresholds = (type(gs) == "table" and type(gs.hero_xp_thresholds) == "table") and gs.hero_xp_thresholds or nil
+		local lv = (type(h.hero) == "table" and finite_num(h.hero.level)) or 1
+		local has_skills = false
+		if type(h.hero) == "table" and type(h.hero.skills) == "table" then
+			for _, _ in pairs(h.hero.skills) do
+				has_skills = true
+				break
+			end
+		end
+		local is_fixed_npc = (not clone_flag) and (not has_skills)
+			and (type(h.hero) ~= "table" or (h.hero.fn_level_up == nil and h.hero.level_stats == nil and h.hero.xp == nil))
+		local max_lv = (thresholds ~= nil and #thresholds > 0) and (#thresholds + 1) or 10
+		if is_fixed_npc then
+			max_lv = lv
+		end
+		local can_level = (not clone_flag) and (not is_fixed_npc) and (lv < max_lv)
+
+		local xp_pct = nil
+		if can_level and type(h.hero) == "table" and thresholds ~= nil then
+			local xp = finite_num(h.hero.xp)
+			if xp ~= nil then
+				local prev_t = (lv > 1) and (finite_num(thresholds[lv - 1]) or 0) or 0
+				local next_t = finite_num(thresholds[lv])
+				if next_t ~= nil and next_t > prev_t then
+					local ratio = math.max(0, math.min(1, (xp - prev_t) / (next_t - prev_t)))
+					xp_pct = math.floor(ratio * 100 + 0.5)
+				end
+			end
+		end
+
+		local out = {
+			mode = mode,
+			lv = lv,
+			max_lv = max_lv,
+			can_level_in_stage = can_level,
+		}
+		if xp_pct ~= nil then
+			out.xp_pct = xp_pct
+		end
+		return out
+	end
+
+	local function build_hero_combat_profile(h, lv, clone_flag)
+		local entity_db = safe_require("entity_db")
+		local f_flying = finite_num(rawget(_G, "F_FLYING")) or 128
+		local f_friend = finite_num(rawget(_G, "F_FRIEND")) or 1024
+
+		local profile = {}
+		if type(h.health) == "table" then
+			local hp_max = round2(h.health.hp_max)
+			if hp_max ~= nil then
+				profile.hp_max = hp_max
+			end
+			profile.armor = round2(h.health.armor) or 0
+			profile.magic_armor = round2(h.health.magic_armor) or 0
+			if not clone_flag then
+				local resp = round2(h.health.dead_lifetime)
+				if resp ~= nil and resp > 0 then
+					profile.respawn_sec = resp
+				end
+			end
+		end
+
+		-- Basic melee average damage (prefer basic attack without xp_from_skill)
+		local melee_avg = nil
+		if type(h.melee) == "table" and type(h.melee.attacks) == "table" then
+			local fallback_avg = nil
+			for _, a in ipairs(h.melee.attacks) do
+				if type(a) == "table" and not a.disabled then
+					local dmax = finite_num(a.damage_max)
+					local dmin = finite_num(a.damage_min) or dmax
+					if dmax ~= nil and dmax > 0 then
+						local avg = round2(((dmin or dmax) + dmax) / 2)
+						if a.xp_from_skill == nil then
+							melee_avg = avg
+							break
+						elseif fallback_avg == nil then
+							fallback_avg = avg
+						end
+					end
+				end
+			end
+			if melee_avg == nil then
+				melee_avg = fallback_avg
+			end
+		end
+		if melee_avg ~= nil and melee_avg > 0 then
+			profile.melee_dmg_avg = melee_avg
+		end
+
+		-- Basic ranged average damage & range (supports ranged.attacks + KR1 Bolin timed basic shot
+		-- + level_stats.ranged_damage_min/max fallback for ray heroes like Wizard & Phoenix)
+		local ranged_atk = nil
+		if type(h.ranged) == "table" and type(h.ranged.attacks) == "table" then
+			for _, a in ipairs(h.ranged.attacks) do
+				if type(a) == "table" and not a.disabled then
+					local mr = finite_num(a.max_range)
+					if mr ~= nil and mr > 0 and type(a.bullet) == "string" and #a.bullet > 0 then
+						ranged_atk = a
+						break
+					end
+				end
+			end
+		end
+		if ranged_atk == nil and type(h.timed_attacks) == "table" and type(h.timed_attacks.list) == "table" then
+			for _, a in ipairs(h.timed_attacks.list) do
+				if type(a) == "table" and not a.disabled then
+					local mr = finite_num(a.max_range)
+					local cd = finite_num(a.cooldown)
+					if mr ~= nil and mr > 0 and type(a.bullet) == "string" and #a.bullet > 0
+						and (a.animation == "shoot" or (cd ~= nil and cd <= 3.0)) then
+						ranged_atk = a
+						break
+					end
+				end
+			end
+		end
+
+		if ranged_atk ~= nil then
+			local r_range = round2(ranged_atk.max_range)
+			if r_range ~= nil and r_range > 0 then
+				profile.ranged_range = r_range
+			end
+			local btpl = get_entity_template_safe(entity_db, ranged_atk.bullet)
+			local rmin = btpl and type(btpl.bullet) == "table" and finite_num(btpl.bullet.damage_min) or nil
+			local rmax = btpl and type(btpl.bullet) == "table" and finite_num(btpl.bullet.damage_max) or nil
+			if (rmax == nil or rmax <= 0) and type(h.hero) == "table" and type(h.hero.level_stats) == "table" then
+				local ls = h.hero.level_stats
+				rmin = pick_level_val(ls.ranged_damage_min, lv)
+				rmax = pick_level_val(ls.ranged_damage_max, lv)
+			end
+			if rmax ~= nil and rmax > 0 then
+				profile.ranged_dmg_avg = round2(((rmin or rmax) + rmax) / 2)
+			end
+		end
+
+		-- Verified Step 0: KR1 melee attacks carry vis_bans=0 yet cannot hit flying enemies.
+		-- Therefore can_hit_air inspects ONLY non-disabled ranged/timed projectile attacks with max_range>0.
+		local can_hit_air = false
+		if type(h.ranged) == "table" and type(h.ranged.attacks) == "table" then
+			for _, a in ipairs(h.ranged.attacks) do
+				if type(a) == "table" and not a.disabled then
+					local mr = finite_num(a.max_range)
+					local vb = finite_num(a.vis_bans) or 0
+					local vf = finite_num(a.vis_flags) or 0
+					if mr ~= nil and mr > 0 and type(a.bullet) == "string" and #a.bullet > 0
+						and bit.band(vf, f_friend) == 0 and bit.band(vb, f_flying) == 0 then
+						can_hit_air = true
+						break
+					end
+				end
+			end
+		end
+		if not can_hit_air and type(h.timed_attacks) == "table" and type(h.timed_attacks.list) == "table" then
+			for _, a in ipairs(h.timed_attacks.list) do
+				if type(a) == "table" and not a.disabled then
+					local mr = finite_num(a.max_range)
+					local vb = finite_num(a.vis_bans) or 0
+					local vf = finite_num(a.vis_flags) or 0
+					if mr ~= nil and mr > 0 and type(a.bullet) == "string" and #a.bullet > 0
+						and bit.band(vf, f_friend) == 0 and bit.band(vb, f_flying) == 0 then
+						can_hit_air = true
+						break
+					end
+				end
+			end
+		end
+		profile.can_hit_air = can_hit_air
+
+		if type(h.motion) == "table" then
+			local spd = round2(h.motion.max_speed)
+			if spd ~= nil and spd > 0 then
+				profile.move_speed = spd
+			end
+		end
+		if type(h.vis) == "table" and type(h.vis.flags) == "number" and bit.band(h.vis.flags, f_flying) ~= 0 then
+			profile.is_flying = true
+		end
+		if type(h.teleport) == "table" and not h.teleport.disabled then
+			profile.can_teleport = true
+		end
+
+		return profile
+	end
+
+	local function has_alive_enemies(store)
+		if type(store) ~= "table" or type(store.entities) ~= "table" then
+			return false
+		end
+		for _, e in pairs(store.entities) do
+			if type(e) == "table" and e.enemy ~= nil then
+				if not (type(e.health) == "table" and e.health.dead == true) then
+					return true
+				end
+			end
+		end
+		return false
+	end
+
+	-- Accurately classifies real-time hero state: dead / moving / engaged / healing / idle.
+	-- Uses short capped attack-fire window (<= 2.5s basic, <= 1.2s long-CD skill) so ranged heroes
+	-- between basic shots stay `engaged` while 15-30s skill cooldowns never mask `idle`.
+	local function classify_hero_state(h, store, now_ts)
+		if type(h.health) == "table" and h.health.dead == true then
+			return "dead"
+		end
+
+		local has_live_target = false
+		if type(h.soldier) == "table" and h.soldier.target_id ~= nil then
+			if type(store) == "table" and type(store.entities) == "table" then
+				local tgt = store.entities[h.soldier.target_id]
+				if type(tgt) == "table" and not (type(tgt.health) == "table" and tgt.health.dead == true) then
+					has_live_target = true
+				end
+			else
+				has_live_target = true
+			end
+		end
+
+		local anim_name = (type(h.render) == "table" and type(h.render.sprites) == "table"
+			and type(h.render.sprites[1]) == "table" and type(h.render.sprites[1].name) == "string")
+			and h.render.sprites[1].name or nil
+		local anim_lc = anim_name and string.lower(anim_name) or ""
+		local is_walk_anim = (string.sub(anim_lc, 1, 4) == "walk"
+			or string.sub(anim_lc, 1, 8) == "teleport"
+			or string.sub(anim_lc, 1, 3) == "run")
+
+		local rally_new = (type(h.nav_rally) == "table" and h.nav_rally.new == true)
+		local has_wps = (type(h.nav_grid) == "table" and type(h.nav_grid.waypoints) == "table" and #h.nav_grid.waypoints > 0)
+		local not_arrived = (type(h.motion) == "table" and h.motion.arrived == false)
+		local moving_vel = (type(h.motion) == "table" and type(h.motion.speed) == "table"
+			and (((finite_num(h.motion.speed.x) or 0) ^ 2 + (finite_num(h.motion.speed.y) or 0) ^ 2) > 1.0))
+
+		if rally_new or has_wps or ((not has_live_target) and (not_arrived or moving_vel or is_walk_anim)) then
+			return "moving"
+		end
+
+		if has_live_target then
+			return "engaged"
+		end
+
+		if #anim_lc > 0 then
+			local idle_anim = (type(h.idle_flip) == "table" and type(h.idle_flip.last_animation) == "string")
+				and string.lower(h.idle_flip.last_animation) or "idle"
+			local is_non_combat_anim = (anim_lc == idle_anim
+				or string.sub(anim_lc, 1, 4) == "idle"
+				or string.sub(anim_lc, 1, 4) == "walk"
+				or string.sub(anim_lc, 1, 5) == "death"
+				or string.sub(anim_lc, 1, 4) == "dead"
+				or string.sub(anim_lc, 1, 7) == "respawn"
+				or string.sub(anim_lc, 1, 7) == "levelup"
+				or string.sub(anim_lc, 1, 5) == "raise"
+				or anim_lc == "fly")
+			if not is_non_combat_anim then
+				return "engaged"
+			end
+		end
+
+		local function attack_recently_fired(list, is_timed_list)
+			if type(list) ~= "table" then
+				return false
+			end
+			for _, a in ipairs(list) do
+				if type(a) == "table" and not a.disabled then
+					local ats = finite_num(a.ts)
+					if ats ~= nil and ats > 0 and now_ts >= ats then
+						local cd = finite_num(a.cooldown) or 1.5
+						local is_basic = ((not is_timed_list) and a.xp_from_skill == nil and cd <= 3.5)
+							or (is_timed_list and (a.animation == "shoot" or cd <= 3.0))
+						local win = is_basic and math.min(cd + 0.35, 2.5) or math.min(cd, 1.2)
+						if (now_ts - ats) <= win then
+							return true
+						end
+					end
+				end
+			end
+			return false
+		end
+
+		if (type(h.melee) == "table" and attack_recently_fired(h.melee.attacks, false))
+			or (type(h.ranged) == "table" and attack_recently_fired(h.ranged.attacks, false))
+			or (type(h.timed_attacks) == "table" and attack_recently_fired(h.timed_attacks.list, true)) then
+			return "engaged"
+		end
+
+		if type(h.regen) == "table" then
+			local lht = finite_num(h.regen.last_hit_ts)
+			if lht ~= nil and lht > 0 and now_ts >= lht and (now_ts - lht) <= 2.0 then
+				return "engaged"
+			end
+		end
+
+		local hp = type(h.health) == "table" and finite_num(h.health.hp) or nil
+		local hp_max = type(h.health) == "table" and finite_num(h.health.hp_max) or nil
+		if hp ~= nil and hp_max ~= nil and hp_max > 0 and hp < (hp_max - 0.5) then
+			if type(h.regen) == "table" and (finite_num(h.regen.health) or 0) > 0 then
+				local standoff = finite_num(h.regen.last_hit_standoff_time) or 0
+				local lht = finite_num(h.regen.last_hit_ts)
+				if lht == nil or lht <= 0 or (now_ts - lht) >= standoff then
+					return "healing"
+				end
+			end
+		end
+
+		return "idle"
+	end
+
+	local function snapshot_hero_skill_levels(h)
+		local out = {}
+		if type(h) == "table" and type(h.hero) == "table" and type(h.hero.skills) == "table" then
+			for sname, sdata in pairs(h.hero.skills) do
+				if type(sdata) == "table" then
+					out[tostring(sname)] = finite_num(sdata.level) or 0
+				end
+			end
+		end
+		return out
+	end
+
+	local function record_hero_level_up(h, g, from_signal)
+		if type(h) ~= "table" or h.id == nil or type(h.hero) ~= "table" or is_hero_clone(h) then
+			return nil
+		end
+		local hid = h.id
+		local cur_lv = finite_num(h.hero.level) or 1
+		local cur_skills = snapshot_hero_skill_levels(h)
+		local prev = M.tracker.hero_last_level[hid]
+		if prev == nil then
+			M.tracker.hero_last_level[hid] = { level = cur_lv, skills = cur_skills }
+			if not from_signal then
+				return nil
+			end
+			prev = { level = math.max(1, cur_lv - 1), skills = {} }
+		end
+		if cur_lv <= prev.level then
+			prev.skills = cur_skills
+			return nil
+		end
+
+		local skill_changes = {}
+		for sk_name, new_lv in pairs(cur_skills) do
+			local old_lv = (type(prev.skills) == "table" and prev.skills[sk_name]) or 0
+			if new_lv > old_lv then
+				table.insert(skill_changes, {
+					id = sk_name,
+					old_lv = old_lv,
+					new_lv = new_lv,
+					unlocked = (old_lv == 0 and new_lv > 0),
+				})
+			end
+		end
+		table.sort(skill_changes, function(a, b)
+			return a.id < b.id
+		end)
+
+		M.tracker.hero_last_level[hid] = { level = cur_lv, skills = cur_skills }
+		local payload = {
+			hero_id = hid,
+			template_name = h.template_name,
+			old_lv = prev.level,
+			lv = cur_lv,
+			skill_changes = skill_changes,
+		}
+		push_event("hero_level_up", payload, g)
+		M.tracker.hero_level_up_pending = payload
+		return payload
+	end
+
+	local function extract_skill_effective_params(sdata, matched_atk, ctrl, eff_lv, entity_db)
+		local f_friend = finite_num(rawget(_G, "F_FRIEND")) or 1024
+		local mod_tpl = (matched_atk ~= nil and type(matched_atk.mod) == "string")
+			and get_entity_template_safe(entity_db, matched_atk.mod) or nil
+		local bullet_tpl = (matched_atk ~= nil and type(matched_atk.bullet) == "string")
+			and get_entity_template_safe(entity_db, matched_atk.bullet) or nil
+		local entity_tpl = (matched_atk ~= nil and type(matched_atk.entity) == "string")
+			and get_entity_template_safe(entity_db, matched_atk.entity) or nil
+		local ult_tpl = (ctrl ~= nil) and get_entity_template_safe(entity_db, ctrl) or nil
+
+		local params = {}
+		local radius = pick_level_val(sdata.radius or sdata.damage_radius, eff_lv)
+			or (matched_atk and (finite_num(matched_atk.damage_radius) or finite_num(matched_atk.radius)))
+			or (bullet_tpl and type(bullet_tpl.bullet) == "table" and finite_num(bullet_tpl.bullet.damage_radius))
+			or (entity_tpl and type(entity_tpl.aura) == "table" and finite_num(entity_tpl.aura.radius))
+			or (ult_tpl and finite_num(ult_tpl.radius))
+		if radius ~= nil and radius > 2 then
+			params.radius = round2(radius)
+		end
+
+		local rng = pick_level_val(sdata.max_range or sdata.range, eff_lv)
+			or (matched_atk and finite_num(matched_atk.max_range))
+		if rng ~= nil and rng > 0 and rng < 9000 then
+			params.range = round2(rng)
+		end
+
+		local dur = pick_level_val(sdata.duration or sdata.stun_duration, eff_lv)
+			or (matched_atk and finite_num(matched_atk.duration))
+			or (mod_tpl and type(mod_tpl.modifier) == "table" and finite_num(mod_tpl.modifier.duration))
+			or (entity_tpl and type(entity_tpl.aura) == "table" and finite_num(entity_tpl.aura.duration))
+			or (ult_tpl and finite_num(ult_tpl.duration))
+		if dur ~= nil and dur > 0 then
+			params.duration = round2(dur)
+		end
+
+		local targets_allies = false
+		if matched_atk ~= nil and type(matched_atk.vis_flags) == "number" and bit.band(matched_atk.vis_flags, f_friend) ~= 0 then
+			targets_allies = true
+		elseif entity_tpl ~= nil and type(entity_tpl.aura) == "table" and type(entity_tpl.aura.vis_flags) == "number"
+			and bit.band(entity_tpl.aura.vis_flags, f_friend) ~= 0 then
+			targets_allies = true
+		elseif mod_tpl ~= nil then
+			if type(mod_tpl.courage) == "table" or finite_num(mod_tpl.range_factor) ~= nil
+				or finite_num(mod_tpl.cooldown_factor) ~= nil or finite_num(mod_tpl.inflicted_damage_factor) ~= nil
+				or finite_num(mod_tpl.extra_armor) ~= nil then
+				targets_allies = true
+			elseif type(mod_tpl.hps) == "table" and matched_atk ~= nil then
+				local anim_lc = string.lower(tostring(matched_atk.animation or ""))
+				if anim_lc ~= "drink" and (finite_num(matched_atk.max_range) or 0) >= 0 then
+					local mod_lc = string.lower(tostring(matched_atk.mod or ""))
+					if string.find(mod_lc, "heal", 1, true) ~= nil or string.find(mod_lc, "soul", 1, true) ~= nil then
+						targets_allies = true
+					end
+				end
+			end
+		end
+		if targets_allies then
+			params.targets_allies = true
+		end
+
+		if mod_tpl ~= nil and (finite_num(mod_tpl.range_factor) ~= nil or finite_num(mod_tpl.cooldown_factor) ~= nil) then
+			params.tower_buff = true
+		end
+
+		if entity_tpl ~= nil and (entity_tpl.soldier ~= nil or entity_tpl.hero ~= nil) then
+			params.summons = true
+		end
+
+		local dmin = pick_level_val(sdata.damage_min or sdata.min_damage or sdata.bomb_damage_min, eff_lv)
+		local dmax = pick_level_val(sdata.damage_max or sdata.max_damage or sdata.bomb_damage_max, eff_lv)
+		if dmax ~= nil and dmax > 0 then
+			params.damage_avg = round2(((dmin or dmax) + dmax) / 2)
+		else
+			local dmg_flat = pick_level_val(sdata.damage or sdata.extra_damage, eff_lv)
+			if dmg_flat ~= nil and dmg_flat > 0 then
+				params.damage_avg = round2(dmg_flat)
+			end
+		end
+
+		local cnt = pick_level_val(sdata.count or sdata.loops or sdata.total_targets, eff_lv)
+		if cnt == nil and finite_num(sdata.count_base) ~= nil and finite_num(sdata.count_inc) ~= nil then
+			cnt = sdata.count_base + eff_lv * sdata.count_inc
+		end
+		if cnt ~= nil and cnt > 0 then
+			params.count = round2(cnt)
+		end
+
+		if mod_tpl ~= nil and type(mod_tpl.courage) == "table" then
+			local ainc = finite_num(mod_tpl.courage.armor_inc)
+			if ainc ~= nil and ainc > 0 then
+				params.armor_inc = round2(ainc)
+			end
+		end
+
+		for _, _ in pairs(params) do
+			return params
+		end
+		return nil
+	end
+
+	local function collect_hero_active_attacks(h)
+		local out = {}
+		local function add_list(list, require_special, skip_basic_timed)
+			if type(list) ~= "table" then
+				return
+			end
+			for idx, atk in ipairs(list) do
+				if type(atk) == "table" then
+					local anim = type(atk.animation) == "string" and atk.animation or nil
+					local xp_skill = type(atk.xp_from_skill) == "string" and atk.xp_from_skill or nil
+					local cd = finite_num(atk.cooldown)
+					local is_basic = (anim == "attack" or anim == "attack1" or anim == "attack2" or (anim == "shoot" and (cd == nil or cd <= 3.5)))
+					local is_basic_timed = skip_basic_timed and (idx == 1 and anim == "shoot" and cd ~= nil and cd <= 3.0)
+					if (not is_basic_timed) and ((not require_special) or (xp_skill ~= nil) or (cd ~= nil and cd >= 2 and not is_basic)) then
+						local tokens = {}
+						if xp_skill ~= nil then
+							table.insert(tokens, xp_skill)
+						end
+						if anim ~= nil then
+							table.insert(tokens, anim)
+						end
+						if type(atk.name) == "string" then
+							table.insert(tokens, atk.name)
+						end
+						if type(atk.id) == "string" then
+							table.insert(tokens, atk.id)
+						end
+						if type(atk.mod) == "string" then
+							table.insert(tokens, atk.mod)
+						end
+						if type(atk.entity) == "string" then
+							table.insert(tokens, atk.entity)
+						end
+						if type(atk.bullet) == "string" then
+							table.insert(tokens, atk.bullet)
+						end
+						table.insert(out, {
+							idx = idx,
+							atk = atk,
+							tokens = tokens,
+						})
+					end
+				end
+			end
+		end
+		if type(h.timed_attacks) == "table" then
+			add_list(h.timed_attacks.list, false, true)
+		end
+		if type(h.melee) == "table" then
+			add_list(h.melee.attacks, true, false)
+		end
+		if type(h.ranged) == "table" then
+			add_list(h.ranged.attacks, true, false)
+		end
+		if type(h.custom_attack) == "table" then
+			add_list({ h.custom_attack }, false, false)
+		end
+		return out
+	end
+
+	local function compute_hero_revive_sec(g, h)
+		if type(h.health) ~= "table" or h.health.dead ~= true or is_hero_clone(h) then
+			return nil
+		end
+		local store = g.store
+		local now_tick_ts = finite_num(store.tick_ts) or 0
+		local del_after = finite_num(h.health.delete_after)
+		if del_after == nil then
+			local dts = finite_num(h.health.death_ts)
+			local dlife = finite_num(h.health.dead_lifetime)
+			if dts ~= nil and dlife ~= nil then
+				del_after = dts + dlife
+			end
+		end
+		if del_after ~= nil then
+			return round2(math.max(0, del_after - now_tick_ts))
+		end
+		-- Fallback: game_gui.heroes[i].death_start_ts (verified game_gui.lua P#110 L1828)
+		local dlife = finite_num(h.health.dead_lifetime)
+		if dlife ~= nil and type(g.game_gui) == "table" and type(g.game_gui.heroes) == "table" then
+			local now_ts = finite_num(store.ts) or now_tick_ts
+			for _, gh in ipairs(g.game_gui.heroes) do
+				if type(gh) == "table" and gh.hero_id == h.id then
+					local dsts = finite_num(gh.death_start_ts)
+					if dsts ~= nil then
+						return round2(math.max(0, (dsts + dlife) - now_ts))
+					end
+				end
+			end
+		end
+		return nil
+	end
+
 	local function collect_heroes(g)
+		local store = g.store
+		local now_ts = finite_num(store.tick_ts) or 0
+		local now_ui_ts = finite_num(store.ts) or now_ts
+		local entity_db = safe_require("entity_db")
+		local enemies_alive = has_alive_enemies(store)
 		local hero_entities = collect_hero_entities(g)
 		local heroes = {}
 		for _, h in ipairs(hero_entities) do
+			local clone_flag = is_hero_clone(h)
+			local dead = (type(h.health) == "table" and h.health.dead == true) or false
+			local prog = resolve_hero_progression(h, clone_flag)
+			local combat_profile = build_hero_combat_profile(h, prog.lv, clone_flag)
+			local hero_state = classify_hero_state(h, store, now_ts)
+
+			-- Seed hero_last_level on first observation so subsequent hero-level-increased diffs skill changes
+			if h.id ~= nil and not clone_flag and M.tracker.hero_last_level[h.id] == nil then
+				M.tracker.hero_last_level[h.id] = {
+					level = prog.lv,
+					skills = snapshot_hero_skill_levels(h),
+				}
+			end
+
+			local idle_sec = 0
+			if h.id ~= nil and not clone_flag then
+				if (not dead) and hero_state == "idle" and enemies_alive then
+					if M.tracker.hero_idle_since[h.id] == nil then
+						M.tracker.hero_idle_since[h.id] = now_ts
+					end
+					idle_sec = math.max(0, now_ts - M.tracker.hero_idle_since[h.id])
+				else
+					M.tracker.hero_idle_since[h.id] = nil
+				end
+			end
+
+			local hero_pfx = (type(h.info) == "table" and type(h.info.i18n_key) == "string" and #h.info.i18n_key > 0)
+				and h.info.i18n_key or string.upper(tostring(h.template_name or ""))
+			local hero_name_loc = clean_desc_text(lookup_i18n_msg(hero_pfx .. "_NAME"), 48)
+			local special_summary = clean_desc_text(lookup_i18n_msg(hero_pfx .. "_SPECIAL"), 80)
+
+			local active_attacks = collect_hero_active_attacks(h)
+			local used_attacks = {}
 			local skills = {}
+			local any_skill_desc = false
+
 			if type(h.hero) == "table" and type(h.hero.skills) == "table" then
 				for sname, sdata in pairs(h.hero.skills) do
 					if type(sdata) == "table" then
-						table.insert(skills, {
-							name = tostring(sname),
-							level = finite_num(sdata.level) or 0,
-							controller_name = type(sdata.controller_name) == "string" and sdata.controller_name or nil,
-						})
+						local sk_name = tostring(sname)
+						local lvl = finite_num(sdata.level) or 0
+						local ctrl = type(sdata.controller_name) == "string" and sdata.controller_name or nil
+						local max_lvl = 3
+						local unlock_lv = nil
+						if type(sdata.hr_cost) == "table" and #sdata.hr_cost > 0 then
+							max_lvl = #sdata.hr_cost
+						elseif type(sdata.xp_level_steps) == "table" then
+							local best_max = 0
+							for k_lv, sk_lv in pairs(sdata.xp_level_steps) do
+								local kn = tonumber(k_lv)
+								local sn = finite_num(sk_lv)
+								if sn ~= nil and sn > best_max then
+									best_max = sn
+								end
+								if kn ~= nil and sn == 1 and (unlock_lv == nil or kn < unlock_lv) then
+									unlock_lv = kn
+								end
+							end
+							if best_max > 0 then
+								max_lvl = best_max
+							end
+						elseif lvl > max_lvl then
+							max_lvl = lvl
+						end
+
+						local entry = {
+							name = sk_name,
+							level = lvl,
+							max_level = max_lvl,
+						}
+						if unlock_lv ~= nil then
+							entry.unlock_lv = unlock_lv
+						end
+						if ctrl ~= nil then
+							entry.controller_name = ctrl
+						end
+
+						local matched_atk = nil
+						if sk_name == "ultimate" or ctrl ~= nil then
+							if clone_flag then
+								entry = nil
+							else
+								entry.kind = "ultimate"
+								local p3 = (type(g.game_gui) == "table") and g.game_gui.power_3 or nil
+								local ult_tpl = ctrl and get_entity_template_safe(entity_db, ctrl) or nil
+								if type(p3) == "table" then
+									local mode = tostring(p3.mode or "unknown")
+									local cd_total = finite_num(p3.cooldown_time) or (ult_tpl and finite_num(ult_tpl.cooldown)) or 0
+									local cd_start = (type(p3.cooldown_view) == "table" and finite_num(p3.cooldown_view.start_ts))
+										or finite_num(p3.start_ts)
+									local cd_rem = 0
+									if mode == "cooldown" and cd_start ~= nil then
+										cd_rem = math.max(0, cd_total - (now_ui_ts - cd_start))
+									elseif mode == "locked" then
+										cd_rem = nil
+									end
+									local ready = (not dead) and (mode == "default" or mode == "unlocked" or mode == "ready" or mode == "selected" or mode == "highlighted")
+									entry.ready = ready
+									if cd_rem ~= nil then
+										entry.cooldown_remaining = round2(cd_rem)
+									end
+									if cd_total > 0 then
+										entry.cooldown_total = round2(cd_total)
+									end
+								else
+									entry.ready = (not dead) and (lvl > 0)
+									local cd_total = ult_tpl and finite_num(ult_tpl.cooldown) or nil
+									if cd_total ~= nil and cd_total > 0 then
+										entry.cooldown_total = round2(cd_total)
+									end
+								end
+							end
+						else
+							-- Match against hero timed/special attacks to classify active vs passive
+							local matched_i = nil
+							for ai, ainfo in ipairs(active_attacks) do
+								if not used_attacks[ai] then
+									for _, tok in ipairs(ainfo.tokens) do
+										if tok ~= nil and skill_key_matches(sk_name, tok) then
+											matched_i = ai
+											matched_atk = ainfo.atk
+											break
+										end
+									end
+									if matched_atk ~= nil then
+										break
+									end
+								end
+							end
+
+							local eff_cd_lv = (lvl > 0) and lvl or 1
+							local sk_cd = pick_level_val(sdata.cooldown, eff_cd_lv)
+							if matched_atk ~= nil then
+								used_attacks[matched_i] = true
+								entry.kind = "active"
+								local cd_total = finite_num(matched_atk.cooldown) or sk_cd
+								if cd_total ~= nil and cd_total > 0 then
+									entry.cooldown_total = round2(cd_total)
+								end
+								local disabled = (matched_atk.disabled == true) or (lvl <= 0)
+								if disabled then
+									entry.ready = false
+								elseif cd_total ~= nil and cd_total > 0 then
+									local ts = finite_num(matched_atk.ts)
+									local cd_rem = (ts ~= nil) and math.max(0, cd_total - (now_ts - ts)) or 0
+									entry.ready = (not dead) and (cd_rem <= 0.05)
+									entry.cooldown_remaining = round2(cd_rem)
+								else
+									entry.ready = (not dead)
+								end
+							elseif sk_cd ~= nil then
+								entry.kind = "active"
+								if sk_cd > 0 then
+									entry.cooldown_total = round2(sk_cd)
+								end
+								if lvl <= 0 then
+									entry.ready = false
+								else
+									local ts = finite_num(sdata.ts)
+									local cd_rem = (ts ~= nil) and math.max(0, sk_cd - (now_ts - ts)) or 0
+									entry.ready = (not dead) and (cd_rem <= 0.05)
+									entry.cooldown_remaining = round2(cd_rem)
+								end
+							else
+								entry.kind = "passive"
+							end
+						end
+
+						if entry ~= nil then
+							-- Populate effective params & localized desc:
+							-- KR2/3 persistent regular lv==0 skills omit desc & params (prevents hallucination & saves tokens).
+							-- KR3 ultimate (power_3) is castable at base rank 0; KR1 stage_reset lv==0 previews Lv1 unlock mechanics.
+							local include_details = (lvl > 0) or (prog.mode == "stage_reset") or (entry.kind == "ultimate" and ctrl ~= nil)
+							if include_details then
+								local eff_lv = (lvl > 0) and lvl or ((entry.kind == "ultimate") and 0 or 1)
+								local sk_params = extract_skill_effective_params(sdata, matched_atk, ctrl, eff_lv, entity_db)
+								if sk_params ~= nil then
+									entry.params = sk_params
+								end
+								local sk_key = string.upper(tostring((type(sdata.key) == "string" and #sdata.key > 0) and sdata.key or sk_name))
+								local desc_lv = math.max(1, math.min(max_lvl, lvl > 0 and lvl or 1))
+								local raw_desc = lookup_i18n_msg(hero_pfx .. "_" .. sk_key .. "_DESCRIPTION_" .. tostring(desc_lv))
+									or lookup_i18n_msg(hero_pfx .. "_" .. sk_key .. "_DESCRIPTION_1")
+									or lookup_i18n_msg(hero_pfx .. "_" .. sk_key .. "_DESCRIPTION")
+									or lookup_i18n_msg(hero_pfx .. "_" .. sk_key .. "_MENUBOTTOM_DESCRIPTION")
+								local clean_desc = clean_desc_text(raw_desc, 110)
+								if clean_desc ~= nil then
+									entry.desc = clean_desc
+									any_skill_desc = true
+								end
+							end
+							table.insert(skills, entry)
+						end
 					end
 				end
 				table.sort(skills, function(a, b)
@@ -894,23 +2351,56 @@ function BridgeCore.create(config)
 				rally_pos = { x = round2(h.nav_rally.pos.x), y = round2(h.nav_rally.pos.y) }
 			end
 
-			table.insert(heroes, {
+			local hero_entry = {
 				id = h.id,
 				template_name = h.template_name,
 				pos = type(h.pos) == "table" and { x = round2(h.pos.x), y = round2(h.pos.y) } or nil,
 				hp = type(h.health) == "table" and finite_num(h.health.hp) or nil,
 				hp_max = type(h.health) == "table" and finite_num(h.health.hp_max) or nil,
-				dead = (type(h.health) == "table" and h.health.dead == true) or false,
-				level = type(h.hero) == "table" and finite_num(h.hero.level) or nil,
+				dead = dead,
+				level = prog.lv,
+				lv = prog.lv,
 				xp = type(h.hero) == "table" and finite_num(h.hero.xp) or nil,
+				state = hero_state,
 				rally_pos = rally_pos,
+				combat_profile = combat_profile,
+				progression = prog,
 				skills = skills,
-			})
+			}
+			if prog.xp_pct ~= nil then
+				hero_entry.xp_pct = prog.xp_pct
+			end
+			if idle_sec > 0 then
+				hero_entry.idle_sec = round2(idle_sec)
+			end
+			if hero_name_loc ~= nil then
+				hero_entry.name = hero_name_loc
+			end
+			if (not any_skill_desc) and special_summary ~= nil then
+				hero_entry.special_summary = special_summary
+			end
+			if dead and not clone_flag then
+				local rev_sec = compute_hero_revive_sec(g, h)
+				if rev_sec ~= nil then
+					hero_entry.revive_remaining_sec = rev_sec
+				end
+			end
+			if clone_flag then
+				hero_entry.is_clone = true
+				if type(h.clone) == "table" then
+					local c_ts = finite_num(h.clone.ts)
+					local c_dur = finite_num(h.clone.duration)
+					if c_ts ~= nil and c_dur ~= nil then
+						hero_entry.remaining_sec = round2(math.max(0, (c_ts + c_dur) - now_ts))
+					end
+				end
+			end
+			table.insert(heroes, hero_entry)
 		end
 		return heroes
 	end
 
-	local function inspect_ability(g, spec)
+	local function inspect_ability(g, spec, upgrades_info)
 		if type(g.game_gui) ~= "table" then
 			return nil, nil
 		end
@@ -981,7 +2471,7 @@ function BridgeCore.create(config)
 		end
 
 		local usable = (unusable_reason == nil)
-		return {
+		local out = {
 			slot = spec.slot,
 			id = spec.id,
 			kind = spec.kind,
@@ -994,13 +2484,25 @@ function BridgeCore.create(config)
 			disabled = disabled,
 			cooldown_remaining = cd_rem ~= nil and round2(cd_rem) or nil,
 			cooldown_total = round2(cd_total),
-		}, btn
+		}
+		if type(spec.upgrade_class) == "string" and #spec.upgrade_class > 0 then
+			out.upgrade_class = spec.upgrade_class
+			if type(upgrades_info) == "table" then
+				if type(upgrades_info.effective) == "table" and upgrades_info.effective[spec.upgrade_class] ~= nil then
+					out.upgrade_level = upgrades_info.effective[spec.upgrade_class]
+				end
+				if type(upgrades_info.raw) == "table" and upgrades_info.raw[spec.upgrade_class] ~= nil then
+					out.upgrade_raw_level = upgrades_info.raw[spec.upgrade_class]
+				end
+			end
+		end
+		return out, btn
 	end
 
-	local function collect_abilities(g)
+	local function collect_abilities(g, upgrades_info)
 		local abilities = {}
 		for _, spec in ipairs(ABILITY_SPECS) do
-			local info = inspect_ability(g, spec)
+			local info = inspect_ability(g, spec, upgrades_info)
 			if info then
 				table.insert(abilities, info)
 			end
@@ -1515,8 +3017,16 @@ function BridgeCore.create(config)
 			return
 		end
 
+		local function bind_sig(name, fn)
+			if type(sig.remove) == "function" and M._signal_handlers[name] ~= nil then
+				pcall(sig.remove, name, M._signal_handlers[name])
+			end
+			M._signal_handlers[name] = fn
+			sig.register(name, fn)
+		end
+
 		-- Fired by systems.lua goal_line P#45 L1478 right before store.lives = clamp(lives - e.enemy.lives_cost)
-		sig.register("enemy-reached-goal", function(e)
+		bind_sig("enemy-reached-goal", function(e)
 			pcall(function()
 				local g = get_live_game()
 				if not g then
@@ -1558,7 +3068,7 @@ function BridgeCore.create(config)
 			end)
 		end)
 
-		sig.register("game-victory", function(store)
+		bind_sig("game-victory", function(store)
 			pcall(function()
 				local g = get_live_game()
 				if not g or M.tracker.last_outcome_reported then
@@ -1574,7 +3084,7 @@ function BridgeCore.create(config)
 			end)
 		end)
 
-		sig.register("game-defeat", function(store)
+		bind_sig("game-defeat", function(store)
 			pcall(function()
 				local g = get_live_game()
 				if not g or M.tracker.last_outcome_reported then
@@ -1587,6 +3097,43 @@ function BridgeCore.create(config)
 					lives = finite_num((store or g.store).lives) or 0,
 					gold = finite_num((store or g.store).player_gold) or 0,
 				}, g)
+			end)
+		end)
+
+		bind_sig("tower-removed", function(old_tower, new_holder)
+			pcall(function()
+				local g = get_live_game()
+				if not g or type(old_tower) ~= "table" or type(old_tower.tower) ~= "table" then
+					return
+				end
+				local hk = tostring(old_tower.tower.holder_id or old_tower.id)
+				M.tracker.blocked_towers[hk] = nil
+				-- Verified in all/systems.lua P#17 L713-752: tower-removed fires for both sell and destroy.
+				-- Filter strictly on destroy == true and sell ~= true so player sell_tower never triggers tower_destroyed.
+				if old_tower.tower.destroy == true and old_tower.tower.sell ~= true then
+					local payload = {
+						tower_id = old_tower.id,
+						holder_id = old_tower.tower.holder_id,
+						template_name = old_tower.template_name,
+						type = old_tower.tower.type,
+						level = finite_num(old_tower.tower.level),
+						spent = finite_num(old_tower.tower.spent) or 0,
+						new_holder_id = (type(new_holder) == "table" and new_holder.id) or nil,
+					}
+					push_event("tower_destroyed", payload, g)
+					M.tracker.tower_destroyed_pending = payload
+				end
+			end)
+		end)
+
+		-- Verified in all/script_utils.lua SU.hero_level_up L667 (identical across KR1/KR2/KR3).
+		bind_sig("hero-level-increased", function(hero_ent)
+			pcall(function()
+				local g = get_live_game()
+				if not g or not is_in_active_battle(g) then
+					return
+				end
+				record_hero_level_up(hero_ent, g, true)
 			end)
 		end)
 
@@ -1655,10 +3202,14 @@ function BridgeCore.create(config)
 	end
 
 	-- Polls telemetry events (lives delta fallback, wave transitions, path activation, build completion,
-	-- hero death/revive, next-wave readiness) and evaluates all auto-pause triggers.
+	-- tower blocking/destruction, hero death/revive, next-wave readiness) and evaluates all auto-pause triggers.
 	local function poll_events_and_auto_pause(g)
+		if M._microstep_depth > 0 then
+			return
+		end
 		if not is_in_active_battle(g) then
 			M.tracker.life_lost_pending = nil
+			M.tracker.tower_destroyed_pending = nil
 			return
 		end
 		local store = g.store
@@ -1693,6 +3244,56 @@ function BridgeCore.create(config)
 		end
 		local life_lost_hit = M.tracker.life_lost_pending
 		M.tracker.life_lost_pending = nil
+		local tower_destroyed_hit = M.tracker.tower_destroyed_pending
+		M.tracker.tower_destroyed_pending = nil
+
+		-- Track built-tower blocking transitions (edge-triggered: 0 -> >0 or new blocker mod ID, never per-frame spam)
+		local tower_blocked_hit = nil
+		if type(store.entities) == "table" then
+			local blockers_by_tower = collect_tower_blockers(store)
+			local seen_blocked = {}
+			for _, e in pairs(store.entities) do
+				if type(e) == "table" and type(e.tower) == "table" and e.tower_holder == nil then
+					local hk = tostring(e.tower.holder_id or e.id)
+					if e.tower.blocked == true then
+						seen_blocked[hk] = true
+						local binfo, id_set = build_tower_block_info(e, store, blockers_by_tower[e.id])
+						local bcnt = (binfo and binfo.block_count) or 1
+						local prev = M.tracker.blocked_towers[hk]
+						local has_new_id = false
+						if prev ~= nil and type(prev.ids) == "table" then
+							for mid, _ in pairs(id_set) do
+								if not prev.ids[mid] then
+									has_new_id = true
+									break
+								end
+							end
+						end
+						local is_new_block = (prev == nil) or has_new_id or (bcnt > (prev.count or 0))
+						M.tracker.blocked_towers[hk] = { count = bcnt, ids = id_set }
+						if is_new_block then
+							local detail = {
+								tower_id = e.id,
+								holder_id = e.tower.holder_id,
+								template_name = e.template_name,
+								type = e.tower.type,
+								level = finite_num(e.tower.level),
+								block_info = binfo,
+							}
+							push_event("tower_blocked", detail, g)
+							if not tower_blocked_hit then
+								tower_blocked_hit = detail
+							end
+						end
+					end
+				end
+			end
+			for hk, _ in pairs(M.tracker.blocked_towers) do
+				if not seen_blocked[hk] then
+					M.tracker.blocked_towers[hk] = nil
+				end
+			end
+		end
 
 		-- Track wave transitions even if auto_pause is disabled
 		local wave_just_started = nil
@@ -1781,16 +3382,24 @@ function BridgeCore.create(config)
 
 		local hero_just_died = nil
 		local hero_low_hp_hit = nil
+		local hero_ready_hit = nil
+		local hero_level_up_hit = M.tracker.hero_level_up_pending
+		M.tracker.hero_level_up_pending = nil
 		local low_hp_thresh = finite_num(M.auto_pause.hero_low_hp) or 0
+		local poll_now_ts = finite_num(store.tick_ts) or 0
+		local enemies_alive = has_alive_enemies(store)
 		local heroes = collect_hero_entities(g)
 		for _, h in ipairs(heroes) do
 			local hid = h.id
-			if hid ~= nil and type(h.health) == "table" then
+			-- Clones (e.g. KR3 hero_durax_clone) expire naturally and must not fire hero_died/hero_ready/level_up.
+			if hid ~= nil and type(h.health) == "table" and not is_hero_clone(h) then
 				local is_dead = (h.health.dead == true)
 				local prev_dead = M.tracker.hero_dead_state[hid]
 				if prev_dead == nil then
 					M.tracker.hero_dead_state[hid] = is_dead
 					if is_dead then
+						M.tracker.hero_ready_armed[hid] = nil
+						M.tracker.hero_idle_since[hid] = nil
 						hero_just_died = { hero_id = hid, template_name = h.template_name }
 						push_event("hero_died", {
 							hero_id = hid,
@@ -1801,6 +3410,8 @@ function BridgeCore.create(config)
 				elseif (not prev_dead) and is_dead then
 					M.tracker.hero_dead_state[hid] = true
 					M.tracker.hero_low_hp_alerted[hid] = nil
+					M.tracker.hero_ready_armed[hid] = nil
+					M.tracker.hero_idle_since[hid] = nil
 					hero_just_died = { hero_id = hid, template_name = h.template_name }
 					push_event("hero_died", {
 						hero_id = hid,
@@ -1810,29 +3421,68 @@ function BridgeCore.create(config)
 				elseif prev_dead and (not is_dead) then
 					M.tracker.hero_dead_state[hid] = false
 					M.tracker.hero_low_hp_alerted[hid] = nil
+					M.tracker.hero_ready_armed[hid] = nil
+					M.tracker.hero_idle_since[hid] = nil
 					push_event("hero_revived", { hero_id = hid, template_name = h.template_name }, g)
 				end
 
-				if (not is_dead) and low_hp_thresh > 0 then
+				-- Polling fallback for hero_level_up (idempotent with hero-level-increased signal)
+				local lu_ev = record_hero_level_up(h, g, false)
+				if lu_ev ~= nil and hero_level_up_hit == nil then
+					hero_level_up_hit = lu_ev
+				end
+
+				-- Track hero idle duration strictly when alive enemies exist and hero is idle
+				if not is_dead then
+					local h_state = classify_hero_state(h, store, poll_now_ts)
+					if h_state == "idle" and enemies_alive then
+						if M.tracker.hero_idle_since[hid] == nil then
+							M.tracker.hero_idle_since[hid] = poll_now_ts
+						end
+					else
+						M.tracker.hero_idle_since[hid] = nil
+					end
+
 					local hp = finite_num(h.health.hp)
 					local hp_max = finite_num(h.health.hp_max)
 					if hp ~= nil and hp_max ~= nil and hp_max > 0 then
 						local ratio = hp / hp_max
-						if ratio <= low_hp_thresh then
-							if not M.tracker.hero_low_hp_alerted[hid] then
-								M.tracker.hero_low_hp_alerted[hid] = true
-								if not hero_low_hp_hit then
-									hero_low_hp_hit = {
-										hero_id = hid,
-										template_name = h.template_name,
-										hp = round2(hp),
-										hp_max = round2(hp_max),
-										hp_ratio = round2(ratio),
-									}
-								end
+						-- Single-shot hero_ready latch: arm ONLY below 0.45, fire once on first recovery >= 0.85
+						if ratio < 0.45 then
+							M.tracker.hero_ready_armed[hid] = true
+						elseif ratio >= 0.85 and M.tracker.hero_ready_armed[hid] == true then
+							M.tracker.hero_ready_armed[hid] = nil
+							local r_detail = {
+								hero_id = hid,
+								template_name = h.template_name,
+								hp = round2(hp),
+								hp_max = round2(hp_max),
+								hp_ratio = round2(ratio),
+								pos = type(h.pos) == "table" and { x = round2(h.pos.x), y = round2(h.pos.y) } or nil,
+							}
+							push_event("hero_ready", r_detail, g)
+							if not hero_ready_hit then
+								hero_ready_hit = r_detail
 							end
-						elseif ratio >= math.min(1.0, low_hp_thresh + 0.1) then
-							M.tracker.hero_low_hp_alerted[hid] = nil
+						end
+
+						if low_hp_thresh > 0 then
+							if ratio <= low_hp_thresh then
+								if not M.tracker.hero_low_hp_alerted[hid] then
+									M.tracker.hero_low_hp_alerted[hid] = true
+									if not hero_low_hp_hit then
+										hero_low_hp_hit = {
+											hero_id = hid,
+											template_name = h.template_name,
+											hp = round2(hp),
+											hp_max = round2(hp_max),
+											hp_ratio = round2(ratio),
+										}
+									end
+								end
+							elseif ratio >= math.min(1.0, low_hp_thresh + 0.1) then
+								M.tracker.hero_low_hp_alerted[hid] = nil
+							end
 						end
 					end
 				end
@@ -1870,7 +3520,19 @@ function BridgeCore.create(config)
 			trigger_detail = life_lost_hit
 		end
 
-		-- 2. wave_start
+		-- 2. tower_destroyed (Boss destroyed a tower, e.g. KR2 Umbra / KR3 Spider Queen)
+		if not trigger_reason and tower_destroyed_hit ~= nil and M.auto_pause.tower_destroyed then
+			trigger_reason = "tower_destroyed"
+			trigger_detail = tower_destroyed_hit
+		end
+
+		-- 3. tower_blocked (Boss/enemy froze, webbed, or cursed a built tower)
+		if not trigger_reason and tower_blocked_hit ~= nil and M.auto_pause.tower_blocked then
+			trigger_reason = "tower_blocked"
+			trigger_detail = tower_blocked_hit
+		end
+
+		-- 4. wave_start
 		if not trigger_reason and wave_just_started ~= nil and M.auto_pause.wave_start then
 			trigger_reason = "wave_start"
 			trigger_detail = { wave = wave_just_started }
@@ -1892,6 +3554,18 @@ function BridgeCore.create(config)
 		if not trigger_reason and hero_low_hp_hit ~= nil then
 			trigger_reason = "hero_low_hp"
 			trigger_detail = hero_low_hp_hit
+		end
+
+		-- 5b. hero_ready (single-shot recovery edge after dropping <0.45 -> >=0.85)
+		if not trigger_reason and hero_ready_hit ~= nil and M.auto_pause.hero_ready then
+			trigger_reason = "hero_ready"
+			trigger_detail = hero_ready_hit
+		end
+
+		-- 5c. hero_level_up (optional pause trigger; event is always logged in event_log)
+		if not trigger_reason and hero_level_up_hit ~= nil and M.auto_pause.hero_level_up then
+			trigger_reason = "hero_level_up"
+			trigger_detail = hero_level_up_hit
 		end
 
 		-- 6 & 7. new_enemy_type & two-tier leak_danger (warning + critical, optional ETA)
@@ -2031,7 +3705,11 @@ function BridgeCore.create(config)
 			gold_threshold = M.auto_pause.gold_threshold,
 			hero_low_hp = M.auto_pause.hero_low_hp,
 			hero_died = M.auto_pause.hero_died,
+			hero_ready = M.auto_pause.hero_ready,
+			hero_level_up = M.auto_pause.hero_level_up,
 			life_lost = M.auto_pause.life_lost,
+			tower_blocked = M.auto_pause.tower_blocked,
+			tower_destroyed = M.auto_pause.tower_destroyed,
 			next_wave_ready = M.auto_pause.next_wave_ready,
 			path_activated = M.auto_pause.path_activated,
 			build_complete = M.auto_pause.build_complete,
@@ -2056,6 +3734,228 @@ function BridgeCore.create(config)
 		}
 	end
 
+	-- Verified against all/constants.lua (SHA256 41574108be63) & all/systems.lua P#3 (SHA256 61456985c3c9).
+	local function resolve_mode_info(store)
+		local lm = (type(store) == "table") and store.level_mode or nil
+		local m_campaign = finite_num(rawget(_G, "GAME_MODE_CAMPAIGN")) or 1
+		local m_heroic = finite_num(rawget(_G, "GAME_MODE_HEROIC")) or 2
+		local m_iron = finite_num(rawget(_G, "GAME_MODE_IRON")) or 3
+		local m_endless = finite_num(rawget(_G, "GAME_MODE_ENDLESS")) or 4
+		if lm == m_campaign then
+			return "campaign", 20
+		elseif lm == m_heroic then
+			return "heroic", 1
+		elseif lm == m_iron then
+			return "iron", 1
+		elseif lm == m_endless then
+			local lives_max = 10
+			local wave_db = safe_require("wave_db")
+			if type(wave_db) == "table" and type(wave_db.initial_lives) == "function" then
+				local ok_l, v = pcall(wave_db.initial_lives, wave_db)
+				if ok_l and finite_num(v) ~= nil then
+					lives_max = finite_num(v)
+				end
+			end
+			return "endless", lives_max
+		end
+		return "unknown", nil
+	end
+
+	-- Verified against kr1/kr2/kr3 upgrades.lua & all/systems.lua P#3:
+	-- KR1/KR2 keys: archers, barracks, mages, engineers, rain, reinforcements
+	-- KR3 keys:     archers, barracks, mages, rocks, thunder, reinforcements
+	-- Effective level = min(raw, cap) when cap ~= nil; uncapped when cap == nil; 0 when cap == 0.
+	local function collect_upgrades_info(store)
+		local upg = safe_require("upgrades")
+		local raw_tbl = (type(upg) == "table" and type(upg.levels) == "table") and upg.levels or nil
+		if raw_tbl == nil then
+			local storage = safe_require("storage")
+			if type(storage) == "table" and type(storage.load_slot) == "function" then
+				local ok_s, slot = pcall(storage.load_slot, storage, nil, true)
+				if ok_s and type(slot) == "table" and type(slot.upgrades) == "table" then
+					raw_tbl = slot.upgrades
+				end
+			end
+		end
+		if type(raw_tbl) ~= "table" then
+			return nil
+		end
+
+		local order = {}
+		local seen = {}
+		if type(upg) == "table" and type(upg.display_order) == "table" then
+			for _, k in ipairs(upg.display_order) do
+				if type(k) == "string" and not seen[k] and finite_num(raw_tbl[k]) ~= nil then
+					seen[k] = true
+					table.insert(order, k)
+				end
+			end
+		end
+		local extra_keys = {}
+		for k, v in pairs(raw_tbl) do
+			if type(k) == "string" and not seen[k] and finite_num(v) ~= nil then
+				seen[k] = true
+				table.insert(extra_keys, k)
+			end
+		end
+		table.sort(extra_keys)
+		for _, k in ipairs(extra_keys) do
+			table.insert(order, k)
+		end
+		if #order == 0 then
+			return nil
+		end
+
+		local level_cap = (type(store) == "table" and type(store.level) == "table")
+			and finite_num(store.level.max_upgrade_level) or nil
+		local upg_cap = (type(upg) == "table") and finite_num(upg.max_level) or nil
+		local cap = (level_cap ~= nil) and level_cap or upg_cap
+		local cap_int = (cap ~= nil) and math.max(0, math.floor(cap)) or nil
+
+		local raw_out = {}
+		local eff_out = {}
+		local capped = {}
+		for _, k in ipairs(order) do
+			local rv = math.max(0, math.floor(finite_num(raw_tbl[k]) or 0))
+			local ev = rv
+			if cap_int ~= nil then
+				ev = math.min(rv, cap_int)
+			end
+			raw_out[k] = rv
+			eff_out[k] = ev
+			if ev < rv then
+				table.insert(capped, k)
+			end
+		end
+
+		return {
+			cap = cap_int,
+			order = order,
+			raw = raw_out,
+			effective = eff_out,
+			capped = capped,
+		}
+	end
+
+	-- Dynamically derives base tower family availability & max unlocked tier from
+	-- data.tower_menus_data + entity_db + store.level.locked_towers (zero hardcoded tower enums).
+	local function collect_tower_families(store)
+		local tower_menus = safe_require("data.tower_menus_data")
+		if type(tower_menus) ~= "table" or type(tower_menus.holder) ~= "table" or type(tower_menus.holder[1]) ~= "table" then
+			return nil
+		end
+		local entity_db = safe_require("entity_db")
+
+		local function extract_upgrades(items)
+			local list = {}
+			if type(items) ~= "table" then
+				return list
+			end
+			for _, it in ipairs(items) do
+				if type(it) == "table" and it.action == "tw_upgrade" and type(it.action_arg) == "string" then
+					local _, target_name = resolve_upgrade_price(entity_db, it.action_arg)
+					table.insert(list, { arg = it.action_arg, target = target_name or it.action_arg })
+				end
+			end
+			return list
+		end
+
+		local families = {}
+		local seen_family = {}
+		for _, base in ipairs(extract_upgrades(tower_menus.holder[1])) do
+			local build_tpl = base.arg
+			local l1_target = base.target
+			local family = nil
+			if entity_db and type(entity_db.get_template) == "function" then
+				local ok_t, l1_tpl = pcall(entity_db.get_template, entity_db, l1_target)
+				if ok_t and type(l1_tpl) == "table" and type(l1_tpl.tower) == "table"
+					and type(l1_tpl.tower.type) == "string" and #l1_tpl.tower.type > 0 then
+					family = l1_tpl.tower.type
+				end
+			end
+			if not family then
+				if string.sub(build_tpl, 1, 12) == "tower_build_" then
+					family = string.sub(build_tpl, 13)
+				else
+					family = build_tpl
+				end
+			end
+			if not seen_family[family] then
+				seen_family[family] = true
+				local l1_fallback = "tower_" .. family .. "_1"
+				local base_locked = is_tower_locked(store, build_tpl, l1_target)
+					or is_tower_locked(store, l1_fallback, nil)
+				if base_locked then
+					table.insert(families, {
+						family = family,
+						build_template = build_tpl,
+						allowed = false,
+						max_tier = 0,
+					})
+				else
+					local entry = {
+						family = family,
+						build_template = build_tpl,
+						allowed = true,
+					}
+					local fmenu = tower_menus[family]
+					if type(fmenu) == "table" and type(fmenu[1]) == "table" then
+						local max_tier = 1
+						local l1_upgs = extract_upgrades(fmenu[1])
+						local has_l2 = false
+						for _, u in ipairs(l1_upgs) do
+							if not is_tower_locked(store, u.arg, u.target) then
+								has_l2 = true
+								break
+							end
+						end
+						if has_l2 then
+							max_tier = 2
+							if type(fmenu[2]) == "table" then
+								local has_l3 = false
+								for _, u in ipairs(extract_upgrades(fmenu[2])) do
+									if not is_tower_locked(store, u.arg, u.target) then
+										has_l3 = true
+										break
+									end
+								end
+								if has_l3 then
+									max_tier = 3
+									if type(fmenu[3]) == "table" then
+										local allowed_specs = {}
+										local locked_specs = {}
+										for _, u in ipairs(extract_upgrades(fmenu[3])) do
+											local sname = u.target or u.arg
+											if is_tower_locked(store, u.arg, u.target) then
+												table.insert(locked_specs, sname)
+											else
+												table.insert(allowed_specs, sname)
+											end
+										end
+										if #allowed_specs > 0 then
+											max_tier = 4
+											entry.allowed_specializations = allowed_specs
+										end
+										if #locked_specs > 0 then
+											entry.locked_specializations = locked_specs
+										end
+									end
+								end
+							end
+						end
+						entry.max_tier = max_tier
+					end
+					table.insert(families, entry)
+				end
+			end
+		end
+
+		if #families == 0 then
+			return nil
+		end
+		return families
+	end
+
 	local function handle_get_state(params)
 		params = type(params) == "table" and params or {}
 		local allow_wave_peek = (params.allow_wave_peek == true)
@@ -2073,6 +3973,7 @@ function BridgeCore.create(config)
 			paused = (g and type(g.store) == "table" and g.store.paused == true) or false,
 			pause_menu_open = is_pause_menu_open(g),
 			notification_open = is_notification_open(g),
+			gui_hidden = is_gui_hidden(g),
 			event_seq = M.event_log.next_seq - 1,
 			last_auto_pause = M.tracker.last_auto_pause,
 			auto_pause_config = get_auto_pause_config_copy(),
@@ -2080,16 +3981,25 @@ function BridgeCore.create(config)
 
 		if g and type(g.store) == "table" then
 			local store = g.store
-			data.battle = {
+			local locked_list = collect_locked_towers_list(store)
+			local mode_name, lives_max = resolve_mode_info(store)
+			local upgrades_info = collect_upgrades_info(store)
+			local tower_families = collect_tower_families(store)
+			local battle_info = {
 				level_idx = store.level_idx,
 				level_mode = store.level_mode,
+				mode_name = mode_name,
 				level_difficulty = store.level_difficulty,
+				max_upgrade_level = (type(store.level) == "table") and finite_num(store.level.max_upgrade_level) or nil,
+				locked_towers = locked_list,
+				hero_enabled = not (type(store.level) == "table" and store.level.locked_hero == true),
 				wave_group_number = finite_num(store.wave_group_number) or 0,
 				wave_group_total = finite_num(store.wave_group_total) or 0,
 				waves_finished = (store.waves_finished == true),
 				next_wave_group_ready = (store.next_wave_group_ready ~= nil and store.next_wave_group_ready ~= false),
 				next_wave = collect_next_wave_preview(store),
 				lives = finite_num(store.lives) or 0,
+				lives_max = lives_max,
 				gold = finite_num(store.player_gold) or 0,
 				score = finite_num(store.player_score) or 0,
 				tick = finite_num(store.tick) or 0,
@@ -2097,11 +4007,22 @@ function BridgeCore.create(config)
 				tick_length = finite_num(store.tick_length),
 				game_outcome = serialize_game_outcome(store.game_outcome),
 			}
+			if upgrades_info ~= nil then
+				battle_info.upgrades = upgrades_info
+			end
+			if tower_families ~= nil then
+				battle_info.tower_families = tower_families
+			end
+			data.battle = battle_info
 			data.towers = collect_towers(store)
 			data.heroes = collect_heroes(g)
-			data.abilities = collect_abilities(g)
+			data.abilities = collect_abilities(g, upgrades_info)
 			data.enemies = collect_enemies(store)
 			data.paths = collect_paths()
+			local interactables = collect_interactables(store)
+			if interactables ~= nil then
+				data.interactables = interactables
+			end
 			if allow_wave_peek then
 				data.waves_peek = collect_waves_peek(store)
 			end
@@ -2184,7 +4105,11 @@ function BridgeCore.create(config)
 			"new_enemy_type",
 			"leak_danger",
 			"hero_died",
+			"hero_ready",
+			"hero_level_up",
 			"life_lost",
+			"tower_blocked",
+			"tower_destroyed",
 			"next_wave_ready",
 			"path_activated",
 			"build_complete",
@@ -2389,6 +4314,9 @@ function BridgeCore.create(config)
 		if e.tower.type == "build_animation" then
 			return err_resp("TOWER_UNDER_CONSTRUCTION", "Tower is still under construction")
 		end
+		if e.tower.blocked == true then
+			return err_resp("TOWER_BLOCKED", "Tower is currently blocked; unblock it first")
+		end
 		local holder_tbl = (type(e.tower_holder) == "table") and e.tower_holder or nil
 		if e.tower_holder ~= nil and not (holder_tbl and holder_tbl.blocked == true) then
 			return err_resp("IS_EMPTY_HOLDER", "Target is an empty tower holder; use build_tower")
@@ -2529,6 +4457,9 @@ function BridgeCore.create(config)
 		if e.tower.type == "build_animation" then
 			return err_resp("TOWER_UNDER_CONSTRUCTION", "Tower is still under construction")
 		end
+		if e.tower.blocked == true then
+			return err_resp("TOWER_BLOCKED", "Tower is currently blocked; unblock it first")
+		end
 
 		local menu_items = get_tower_menu_items(e)
 		local in_menu = false
@@ -2602,6 +4533,9 @@ function BridgeCore.create(config)
 		if e.tower.type == "build_animation" then
 			return err_resp("TOWER_UNDER_CONSTRUCTION", "Cannot sell tower while under construction")
 		end
+		if e.tower.blocked == true then
+			return err_resp("TOWER_BLOCKED", "Cannot sell a blocked tower; unblock it first")
+		end
 		if e.tower_holder ~= nil then
 			return err_resp("CANNOT_SELL_HOLDER", "Cannot sell an empty tower holder")
 		end
@@ -2659,6 +4593,9 @@ function BridgeCore.create(config)
 		end
 		if e.tower.type == "build_animation" then
 			return err_resp("TOWER_UNDER_CONSTRUCTION", "Cannot set rally point while barrack is under construction")
+		end
+		if e.tower.blocked == true then
+			return err_resp("TOWER_BLOCKED", "Cannot set rally point while tower is blocked")
 		end
 		if type(e.barrack) ~= "table" then
 			return err_resp("NOT_A_BARRACK", "Target tower does not support rally points")
@@ -2723,16 +4660,162 @@ function BridgeCore.create(config)
 		}
 	end
 
+	local function validate_hero_move_dest(h, wx, wy)
+		local P = safe_require("path_db")
+		local GR = safe_require("grid_db")
+		local nf_rally = rawget(_G, "NF_RALLY")
+		if h.nav_rally.requires_node_nearby then
+			if type(P) == "table" and type(P.valid_node_nearby) == "function" then
+				if not P:valid_node_nearby(wx, wy, nil, nf_rally) then
+					return false, "INVALID_TERRAIN", "Hero destination has no valid path node nearby", nil
+				end
+			end
+		end
+		if type(h.nav_grid) == "table" and h.nav_grid.valid_terrains_dest ~= nil then
+			if type(GR) == "table" and type(GR.cell_is_only) == "function" then
+				if not GR:cell_is_only(wx, wy, h.nav_grid.valid_terrains_dest) then
+					return false, "INVALID_TERRAIN", "Hero destination terrain is invalid", nil
+				end
+			end
+		end
+
+		local can_teleport = (type(h.teleport) == "table"
+			and not h.teleport.disabled
+			and type(h.pos) == "table"
+			and finite_num(h.teleport.min_distance) ~= nil
+			and vec_dist(wx, wy, h.pos.x, h.pos.y) > h.teleport.min_distance)
+
+		local wp = nil
+		if not can_teleport and type(h.nav_grid) == "table" and not h.nav_grid.ignore_waypoints then
+			if type(GR) == "table" and type(GR.find_waypoints) == "function" then
+				wp = GR:find_waypoints(h.pos, h.nav_rally.pos, make_vec(wx, wy), h.nav_grid.valid_terrains)
+				if not wp then
+					return false, "UNREACHABLE_TARGET", "Hero cannot pathfind to destination", nil
+				end
+			end
+		end
+		return true, nil, nil, wp
+	end
+
+	local function resolve_near_tower_move_dest(store, h, near_tower_raw)
+		local parsed = tostring(near_tower_raw or "")
+		parsed = string.gsub(parsed, "^%s+", "")
+		parsed = string.gsub(parsed, "%s+$", "")
+		if string.sub(parsed, 1, 1) == "T" or string.sub(parsed, 1, 1) == "t" then
+			parsed = string.sub(parsed, 2)
+		end
+		if #parsed == 0 then
+			return nil, nil, "INVALID_PARAMS", "Field 'near_tower' must specify a tower slot like 'T3' or holder_id"
+		end
+
+		local tw = find_tower_entity(store, { holder_id = parsed })
+		if not tw then
+			tw = find_tower_entity(store, { tower_id = parsed })
+		end
+		if not tw then
+			return nil, nil, "INVALID_TARGET", "Tower slot not found for near_tower: " .. tostring(near_tower_raw)
+		end
+
+		local slot_label = "T" .. tostring((type(tw.tower) == "table" and tw.tower.holder_id) or parsed)
+		local candidates = {}
+
+		-- Priority 1: Active built barrack's current rally_pos
+		if tw.tower_holder == nil and type(tw.tower) == "table" and tw.tower.type ~= "build_animation"
+			and type(tw.barrack) == "table" and type(tw.barrack.rally_pos) == "table" then
+			local rx, ry = finite_num(tw.barrack.rally_pos.x), finite_num(tw.barrack.rally_pos.y)
+			if rx ~= nil and ry ~= nil then
+				table.insert(candidates, { x = rx, y = ry, source = "barrack_rally" })
+			end
+		end
+
+		-- Priority 2: Tower default_rally_pos (if defined)
+		if type(tw.tower) == "table" and type(tw.tower.default_rally_pos) == "table" then
+			local dx, dy = finite_num(tw.tower.default_rally_pos.x), finite_num(tw.tower.default_rally_pos.y)
+			if dx ~= nil and dy ~= nil then
+				table.insert(candidates, { x = dx, y = dy, source = "default_rally" })
+			end
+		end
+
+		-- Priority 3: Active path nodes covered by this tower/holder, sorted by distance to tower center
+		local P = safe_require("path_db")
+		if type(P) == "table" and type(P.paths) == "table" and type(tw.pos) == "table" then
+			local tx = finite_num(tw.pos.x) or 0
+			local ty = finite_num(tw.pos.y) or 0
+			local ro = (type(tw.tower) == "table" and type(tw.tower.range_offset) == "table") and tw.tower.range_offset or nil
+			local cx = tx + (ro and finite_num(ro.x) or 0)
+			local cy = ty + (ro and finite_num(ro.y) or 0)
+			local eff_range = (type(tw.attacks) == "table" and finite_num(tw.attacks.range))
+				or (type(tw.barrack) == "table" and finite_num(tw.barrack.rally_range))
+				or 160
+
+			local in_cov = {}
+			local near_any = {}
+			for pi, subpaths in ipairs(P.paths) do
+				local active = true
+				if type(P.is_path_active) == "function" then
+					local ok_a, v = pcall(P.is_path_active, P, pi)
+					if ok_a then
+						active = (v == true)
+					end
+				end
+				if active and type(subpaths) == "table" and type(subpaths[1]) == "table" then
+					local nodes = subpaths[1]
+					local n_cnt = #nodes
+					local start_i = (n_cnt > 2) and 2 or 1
+					local end_i = (n_cnt > 2) and (n_cnt - 1) or n_cnt
+					for ni = start_i, end_i do
+						local pt = nodes[ni]
+						if type(pt) == "table" then
+							local px, py = finite_num(pt.x), finite_num(pt.y)
+							if px ~= nil and py ~= nil then
+								local dx = px - cx
+								local dy_e = (py - cy) / 0.7
+								local ed = math.sqrt(dx * dx + dy_e * dy_e)
+								local d = vec_dist(px, py, tx, ty)
+								if ed <= eff_range then
+									table.insert(in_cov, { x = px, y = py, d = d, source = "path_anchor" })
+								elseif d <= 260 then
+									table.insert(near_any, { x = px, y = py, d = d, source = "path_anchor" })
+								end
+							end
+						end
+					end
+				end
+			end
+			table.sort(in_cov, function(a, b) return a.d < b.d end)
+			table.sort(near_any, function(a, b) return a.d < b.d end)
+			for _, item in ipairs(in_cov) do
+				table.insert(candidates, item)
+			end
+			for _, item in ipairs(near_any) do
+				table.insert(candidates, item)
+			end
+		end
+
+		-- Fallback when path_db has no paths (e.g. minimal mock): tower pos itself
+		if #candidates == 0 and type(tw.pos) == "table" then
+			local tx, ty = finite_num(tw.pos.x), finite_num(tw.pos.y)
+			if tx ~= nil and ty ~= nil then
+				table.insert(candidates, { x = tx, y = ty, source = "tower_pos" })
+			end
+		end
+
+		local last_code, last_msg = "UNREACHABLE_TARGET", "No legal walkable anchor found near " .. slot_label
+		for _, cand in ipairs(candidates) do
+			local ok_v, err_c, err_m, wp = validate_hero_move_dest(h, cand.x, cand.y)
+			if ok_v then
+				return cand.x, cand.y, nil, nil, wp, slot_label, cand.source
+			end
+			last_code, last_msg = err_c or last_code, err_m or last_msg
+		end
+		return nil, nil, last_code, last_msg
+	end
+
 	local function handle_move_hero(params)
 		params = type(params) == "table" and params or {}
 		local ok_w, code_w, msg_w, g = M.assert_write_allowed()
 		if not ok_w then
 			return err_resp(code_w, msg_w)
-		end
-		local wx = finite_num(params.x)
-		local wy = finite_num(params.y)
-		if wx == nil or wy == nil then
-			return err_resp("INVALID_PARAMS", "Fields 'x' and 'y' must be finite numbers")
 		end
 
 		local heroes = collect_hero_entities(g)
@@ -2761,38 +4844,28 @@ function BridgeCore.create(config)
 			return err_resp("INVALID_TARGET", "Hero entity lacks nav_rally component")
 		end
 
-		local P = safe_require("path_db")
-		local GR = safe_require("grid_db")
-		local nf_rally = rawget(_G, "NF_RALLY")
-		if h.nav_rally.requires_node_nearby then
-			if type(P) == "table" and type(P.valid_node_nearby) == "function" then
-				if not P:valid_node_nearby(wx, wy, nil, nf_rally) then
-					return err_resp("INVALID_TERRAIN", "Hero destination has no valid path node nearby")
-				end
-			end
-		end
-		if type(h.nav_grid) == "table" and h.nav_grid.valid_terrains_dest ~= nil then
-			if type(GR) == "table" and type(GR.cell_is_only) == "function" then
-				if not GR:cell_is_only(wx, wy, h.nav_grid.valid_terrains_dest) then
-					return err_resp("INVALID_TERRAIN", "Hero destination terrain is invalid")
-				end
-			end
-		end
-
-		local can_teleport = (type(h.teleport) == "table"
-			and not h.teleport.disabled
-			and type(h.pos) == "table"
-			and finite_num(h.teleport.min_distance) ~= nil
-			and vec_dist(wx, wy, h.pos.x, h.pos.y) > h.teleport.min_distance)
-
+		local wx = finite_num(params.x)
+		local wy = finite_num(params.y)
 		local wp = nil
-		if not can_teleport and type(h.nav_grid) == "table" and not h.nav_grid.ignore_waypoints then
-			if type(GR) == "table" and type(GR.find_waypoints) == "function" then
-				wp = GR:find_waypoints(h.pos, h.nav_rally.pos, make_vec(wx, wy), h.nav_grid.valid_terrains)
-				if not wp then
-					return err_resp("UNREACHABLE_TARGET", "Hero cannot pathfind to destination")
-				end
+		local resolved_near_tower = nil
+		local resolved_source = nil
+
+		if wx ~= nil and wy ~= nil then
+			local ok_v, err_c, err_m, v_wp = validate_hero_move_dest(h, wx, wy)
+			if not ok_v then
+				return err_resp(err_c, err_m)
 			end
+			wp = v_wp
+		elseif params.near_tower ~= nil then
+			local rx, ry, err_c, err_m, r_wp, slot_lbl, src = resolve_near_tower_move_dest(g.store, h, params.near_tower)
+			if rx == nil or ry == nil then
+				return err_resp(err_c or "UNREACHABLE_TARGET", err_m or "Could not resolve near_tower anchor")
+			end
+			wx, wy, wp = rx, ry, r_wp
+			resolved_near_tower = slot_lbl
+			resolved_source = src
+		else
+			return err_resp("INVALID_PARAMS", "Must provide finite numbers 'x' and 'y', or 'near_tower' (e.g. 'T3')")
 		end
 
 		if type(h.nav_grid) == "table" and not h.nav_grid.ignore_waypoints and wp ~= nil then
@@ -2801,19 +4874,24 @@ function BridgeCore.create(config)
 		h.nav_rally.new = true
 		h.nav_rally.pos = make_vec(wx, wy)
 		h.nav_rally.center = make_vec(wx, wy)
+		if h.id ~= nil then
+			M.tracker.hero_idle_since[h.id] = nil
+		end
 		if type(g.game_gui) == "table" and type(g.game_gui.show_point_confirm) == "function" then
 			pcall(g.game_gui.show_point_confirm, g.game_gui, wx, wy)
 		end
 
-		return {
-			ok = true,
-			data = {
-				action = "move_hero",
-				hero_id = h.id,
-				template_name = h.template_name,
-				rally_pos = { x = round2(wx), y = round2(wy) },
-			},
+		local resp_data = {
+			action = "move_hero",
+			hero_id = h.id,
+			template_name = h.template_name,
+			rally_pos = { x = round2(wx), y = round2(wy) },
 		}
+		if resolved_near_tower ~= nil then
+			resp_data.near_tower = resolved_near_tower
+			resp_data.anchor_source = resolved_source
+		end
+		return { ok = true, data = resp_data }
 	end
 
 	local function resolve_ability_spec(params)
@@ -3006,8 +5084,521 @@ function BridgeCore.create(config)
 		}
 	end
 
+	local function handle_click_entity(params)
+		params = type(params) == "table" and params or {}
+		local ok_w, code_w, msg_w, g = M.assert_write_allowed()
+		if not ok_w then
+			return err_resp(code_w, msg_w)
+		end
+
+		local clicks = 1
+		if params.clicks ~= nil then
+			local c = finite_num(params.clicks)
+			if not c or c < 1 or c > 10 or math.floor(c) ~= c then
+				return err_resp("INVALID_PARAMS", "Field 'clicks' must be an integer between 1 and 10")
+			end
+			clicks = c
+		end
+
+		local store = g.store
+		if type(store.entities) ~= "table" then
+			return err_resp("INVALID_TARGET", "No entities table available")
+		end
+
+		local e = nil
+		if params.entity_id ~= nil then
+			e = store.entities[params.entity_id]
+			if e == nil then
+				local nid = tonumber(params.entity_id)
+				if nid ~= nil then
+					e = store.entities[nid]
+				end
+			end
+			if type(e) ~= "table" then
+				return err_resp("INVALID_TARGET", "Entity not found: " .. tostring(params.entity_id))
+			end
+		elseif params.holder_id ~= nil or params.tower_id ~= nil then
+			-- Shortcut: resolve a blocked built tower directly to the blocking modifier polling e.ui.clicked
+			local tower = find_tower_entity(store, params)
+			if not tower then
+				return err_resp("INVALID_TARGET", "Tower not found for unblock shortcut")
+			end
+			if tower.tower.blocked ~= true then
+				return err_resp("TOWER_NOT_BLOCKED", "Target tower is not currently blocked")
+			end
+			-- 1. Prefer active click_proxies registered by SU.ui_click_proxy_add
+			if type(tower.ui) == "table" and type(tower.ui.click_proxies) == "table" then
+				for _, p in pairs(tower.ui.click_proxies) do
+					if type(p) == "table" and p.id ~= nil and store.entities[p.id] ~= nil then
+						if classify_interactable(store.entities[p.id], store) ~= nil then
+							e = store.entities[p.id]
+							break
+						end
+					end
+				end
+			end
+			-- 2. Fallback scan of modifiers targeting this tower
+			if e == nil then
+				local blockers = collect_tower_blockers(store)[tower.id] or {}
+				for _, m in ipairs(blockers) do
+					if classify_interactable(m, store) ~= nil then
+						e = m
+						break
+					end
+				end
+			end
+			if e == nil then
+				return err_resp("NOT_CLICKABLE", "Tower blocker is timed-only and cannot be clicked to unblock")
+			end
+		else
+			return err_resp("INVALID_PARAMS", "Must provide 'entity_id', 'holder_id', or 'tower_id'")
+		end
+
+		local info = classify_interactable(e, store)
+		if info == nil then
+			if e.tower ~= nil or e.tower_holder ~= nil or e.hero ~= nil or e.soldier ~= nil
+				or e.delayed_play ~= nil or e.click_play ~= nil then
+				return err_resp("NOT_INTERACTABLE", "Entity is not a legal tactical interactable: " .. tostring(e.template_name or e.id))
+			end
+			if type(e.ui) ~= "table" or e.ui.can_click ~= true then
+				return err_resp("NOT_CLICKABLE", "Entity ui.can_click is not true: " .. tostring(e.template_name or e.id))
+			end
+			return err_resp("NOT_INTERACTABLE", "Entity is not in the tactical interactable allowlist: " .. tostring(e.template_name or e.id))
+		end
+		if info.ready ~= true then
+			return err_resp("INTERACTABLE_NOT_READY", "Interactable entity is not ready (recharging or pre-wave)", {
+				interactable = info,
+			})
+		end
+
+		local target_id = e.id
+		local target_tower_id = info.target_tower_id
+		local target_holder_id = info.target_holder_id
+		local clicks_applied = 0
+		local total_pulse_ticks = 0
+		local early_stopped = false
+
+		-- Shield auto_pause during 1-tick micro-steps so clicks never misfire auto-pause mid-burst
+		M._microstep_depth = M._microstep_depth + 1
+		local ok_loop, loop_err = pcall(function()
+			for _ = 1, clicks do
+				local cur = store.entities[target_id]
+				if type(cur) ~= "table" then
+					early_stopped = true
+					break
+				end
+				local cur_info = classify_interactable(cur, store)
+				if cur_info == nil or cur_info.ready ~= true then
+					early_stopped = true
+					break
+				end
+				-- Native front-door click (verified game_gui.lua P#279 L5085)
+				cur.ui.clicked = true
+				clicks_applied = clicks_applied + 1
+
+				local pt1 = pulse_sim_ticks(g, 1, nil)
+				total_pulse_ticks = total_pulse_ticks + pt1
+
+				-- Settle tick for tower_unblock coroutines (e.g. KR1 mod_jt_tower yields after clearing
+				-- clicked and checks `while clicks < required_clicks` on the following tick)
+				local after1 = store.entities[target_id]
+				if type(after1) == "table" and type(after1.ui) == "table" and after1.ui.clicked == nil then
+					local after_info = classify_interactable(after1, store)
+					if after_info ~= nil and after_info.kind == "tower_unblock" then
+						local pt2 = pulse_sim_ticks(g, 1, nil)
+						total_pulse_ticks = total_pulse_ticks + pt2
+					end
+				end
+			end
+		end)
+		M._microstep_depth = math.max(0, M._microstep_depth - 1)
+		if not ok_loop then
+			return err_resp("INTERNAL_ERROR", "click_entity simulation step failed: " .. tostring(loop_err))
+		end
+
+		local final_e = store.entities[target_id]
+		local final_info = (type(final_e) == "table") and classify_interactable(final_e, store) or nil
+		local still_clickable = (final_info ~= nil and final_info.ready == true)
+		local target_tower_blocked = nil
+		if target_tower_id ~= nil then
+			local tt = store.entities[target_tower_id]
+			target_tower_blocked = (type(tt) == "table" and type(tt.tower) == "table" and tt.tower.blocked == true) or false
+			if not target_tower_blocked then
+				M.tracker.blocked_towers[tostring(target_holder_id or target_tower_id)] = nil
+			end
+		end
+
+		local resp_data = {
+			action = "click_entity",
+			entity_id = target_id,
+			template_name = info.template_name,
+			kind = info.kind,
+			clicks_requested = clicks,
+			clicks_applied = clicks_applied,
+			early_stopped = early_stopped,
+			still_clickable = still_clickable,
+			pulse_ticks = total_pulse_ticks,
+			gold = finite_num(store.player_gold) or 0,
+			tick = finite_num(store.tick) or 0,
+		}
+		if target_tower_id ~= nil then
+			resp_data.target_tower_id = target_tower_id
+			resp_data.target_holder_id = target_holder_id
+			resp_data.target_tower_blocked = target_tower_blocked
+		end
+		return { ok = true, data = resp_data }
+	end
+
+	local function handle_buy_tower_soldier(params)
+		params = type(params) == "table" and params or {}
+		local ok_w, code_w, msg_w, g = M.assert_write_allowed()
+		if not ok_w then
+			return err_resp(code_w, msg_w)
+		end
+
+		local store = g.store
+		local e = find_tower_entity(store, params)
+		if not e then
+			return err_resp("INVALID_TARGET", "Tower not found")
+		end
+		if e.tower.type == "build_animation" then
+			return err_resp("TOWER_UNDER_CONSTRUCTION", "Tower is still under construction")
+		end
+		if e.tower.blocked == true then
+			return err_resp("TOWER_BLOCKED", "Tower is currently blocked; unblock it first")
+		end
+
+		local menu_items = get_tower_menu_items(e)
+		local options = {}
+		if type(menu_items) == "table" then
+			for _, item in ipairs(menu_items) do
+				if type(item) == "table" and item.action == "tw_buy_soldier" and type(item.action_arg) == "string" then
+					table.insert(options, item.action_arg)
+				end
+			end
+		end
+		if #options == 0 then
+			return err_resp("NO_SOLDIER_AVAILABLE", "Tower does not support tw_buy_soldier")
+		end
+
+		local chosen = nil
+		if params.soldier ~= nil then
+			if type(params.soldier) ~= "string" or #params.soldier == 0 then
+				return err_resp("INVALID_PARAMS", "Field 'soldier' must be a non-empty string when provided")
+			end
+			for _, sname in ipairs(options) do
+				if sname == params.soldier then
+					chosen = sname
+					break
+				end
+			end
+			if not chosen then
+				return err_resp("INVALID_SOLDIER", "Soldier not purchasable at this tower: " .. tostring(params.soldier), {
+					options = options,
+				})
+			end
+		elseif #options == 1 then
+			chosen = options[1]
+		else
+			return err_resp("AMBIGUOUS_SOLDIER", "Multiple soldier types available; specify 'soldier'", {
+				options = options,
+			})
+		end
+
+		local b = type(e.barrack) == "table" and e.barrack or nil
+		if not b then
+			return err_resp("ACTION_UNAVAILABLE", "Tower lacks barrack component for tw_buy_soldier")
+		end
+		if b.unit_bought ~= nil then
+			return err_resp("TOWER_BUSY", "A soldier purchase is already pending on this tower")
+		end
+		local cur_s = count_barrack_soldiers(b)
+		local max_s = finite_num(b.max_soldiers) or 0
+		if max_s > 0 and cur_s >= max_s then
+			return err_resp("BARRACK_FULL", string.format("Barrack is full (%d/%d soldiers)", cur_s, max_s), {
+				soldiers_current = cur_s,
+				soldiers_max = max_s,
+			})
+		end
+
+		local entity_db = safe_require("entity_db")
+		local price = nil
+		if entity_db and type(entity_db.get_template) == "function" then
+			local ok_t, stpl = pcall(entity_db.get_template, entity_db, chosen)
+			if ok_t and type(stpl) == "table" and type(stpl.unit) == "table" then
+				price = finite_num(stpl.unit.price)
+			end
+		end
+		if price == nil then
+			return err_resp("PRICE_UNKNOWN", "Could not resolve gold price for soldier: " .. tostring(chosen))
+		end
+		local gold_before = finite_num(store.player_gold) or 0
+		if gold_before < price then
+			return err_resp("INSUFFICIENT_GOLD", string.format("Need %d gold, have %d", price, gold_before), {
+				required = price,
+				gold = gold_before,
+			})
+		end
+
+		-- Native front-door write (verified game_gui.lua P#289 + all/scripts.lua P#57)
+		b.unit_bought = chosen
+		local pulse_ticks, settled = pulse_sim_ticks(g, 2, function()
+			return b.unit_bought == nil
+		end)
+		local gold_after = finite_num(store.player_gold) or 0
+
+		return {
+			ok = true,
+			data = {
+				action = "buy_tower_soldier",
+				soldier = chosen,
+				settled = settled,
+				pulse_ticks = pulse_ticks,
+				cost = gold_before - gold_after,
+				gold = gold_after,
+				tick = finite_num(store.tick) or 0,
+				tower = serialize_tower(e, store),
+			},
+		}
+	end
+
+	local function handle_buy_tower_attack(params)
+		params = type(params) == "table" and params or {}
+		local ok_w, code_w, msg_w, g = M.assert_write_allowed()
+		if not ok_w then
+			return err_resp(code_w, msg_w)
+		end
+
+		local store = g.store
+		local e = find_tower_entity(store, params)
+		if not e then
+			return err_resp("INVALID_TARGET", "Tower not found")
+		end
+		if e.tower.type == "build_animation" then
+			return err_resp("TOWER_UNDER_CONSTRUCTION", "Tower is still under construction")
+		end
+		if e.tower.blocked == true then
+			return err_resp("TOWER_BLOCKED", "Tower is currently blocked; unblock it first")
+		end
+
+		local menu_items = get_tower_menu_items(e)
+		local options = {}
+		if type(menu_items) == "table" then
+			for _, item in ipairs(menu_items) do
+				if type(item) == "table" and item.action == "tw_buy_attack" then
+					local idx = tonumber(item.action_arg)
+					if idx ~= nil then
+						table.insert(options, idx)
+					end
+				end
+			end
+		end
+		if #options == 0 then
+			return err_resp("ACTION_UNAVAILABLE", "Tower does not support tw_buy_attack")
+		end
+
+		local chosen_idx = nil
+		if params.attack_index ~= nil then
+			local req_idx = finite_num(params.attack_index)
+			if req_idx == nil then
+				return err_resp("INVALID_PARAMS", "Field 'attack_index' must be a number")
+			end
+			for _, opt_i in ipairs(options) do
+				if opt_i == req_idx then
+					chosen_idx = opt_i
+					break
+				end
+			end
+			if chosen_idx == nil then
+				return err_resp("INVALID_ATTACK", "Attack index not available on this tower: " .. tostring(params.attack_index), {
+					options = options,
+				})
+			end
+		elseif #options == 1 then
+			chosen_idx = options[1]
+		else
+			return err_resp("AMBIGUOUS_ATTACK", "Multiple purchasable attacks available; specify 'attack_index'", {
+				options = options,
+			})
+		end
+
+		local us = type(e.user_selection) == "table" and e.user_selection or nil
+		if not us then
+			return err_resp("ACTION_UNAVAILABLE", "Tower lacks user_selection component")
+		end
+		if type(e.ui) == "table" and e.ui.can_select == false then
+			return err_resp("TOWER_BUSY", "Tower special unit is currently busy/in-flight (ui.can_select == false)")
+		end
+		if us.arg ~= nil or us.new_pos ~= nil then
+			return err_resp("TOWER_BUSY", "Tower already has a pending attack order")
+		end
+
+		local atk = (type(e.attacks) == "table" and type(e.attacks.list) == "table") and e.attacks.list[chosen_idx] or nil
+		if type(atk) ~= "table" then
+			return err_resp("ACTION_UNAVAILABLE", "Attack entry not found in tower.attacks.list[" .. tostring(chosen_idx) .. "]")
+		end
+		local now_ts = finite_num(store.tick_ts) or 0
+		local cd_total = finite_num(atk.cooldown)
+		local atk_ts = finite_num(atk.ts)
+		if cd_total ~= nil and cd_total > 0 and atk_ts ~= nil then
+			local cd_rem = math.max(0, cd_total - (now_ts - atk_ts))
+			if cd_rem > 0.05 then
+				return err_resp("ON_COOLDOWN", string.format("Attack #%d is on cooldown (%.2fs remaining)", chosen_idx, cd_rem), {
+					cooldown_remaining = round2(cd_rem),
+				})
+			end
+		end
+
+		local price = finite_num(atk.price)
+		if price == nil then
+			return err_resp("PRICE_UNKNOWN", "Could not resolve gold price for attack #" .. tostring(chosen_idx))
+		end
+		local gold_before = finite_num(store.player_gold) or 0
+		if gold_before < price then
+			return err_resp("INSUFFICIENT_GOLD", string.format("Need %d gold, have %d", price, gold_before), {
+				required = price,
+				gold = gold_before,
+			})
+		end
+
+		local needs_point = not (us.ignore_point == true)
+		local wx, wy = nil, nil
+		if needs_point then
+			wx = finite_num(params.x)
+			wy = finite_num(params.y)
+			if wx == nil or wy == nil then
+				return err_resp("INVALID_PARAMS", "Fields 'x' and 'y' are required for targeted tw_buy_attack")
+			end
+			if type(us.can_select_point_fn) == "function" then
+				local ok_cf, allowed = pcall(us.can_select_point_fn, e, wx, wy, store)
+				if not ok_cf then
+					return err_resp("INTERNAL_ERROR", "can_select_point_fn error: " .. tostring(allowed))
+				end
+				if not allowed then
+					return err_resp("INVALID_TARGET_POS", "Target coordinates rejected by tower can_select_point_fn")
+				end
+			end
+			-- Native front-door write (verified game_gui.lua P#294 & P#279)
+			us.arg = chosen_idx
+			us.in_progress = false
+			us.new_pos = make_vec(wx, wy)
+		else
+			-- Native front-door write for ignore_point == true (verified KR3 baby_black_dragon)
+			us.arg = chosen_idx
+		end
+
+		local pulse_ticks, settled = pulse_sim_ticks(g, 2, function()
+			return us.arg == nil and us.new_pos == nil
+		end)
+		local gold_after = finite_num(store.player_gold) or 0
+
+		local resp_data = {
+			action = "buy_tower_attack",
+			attack_index = chosen_idx,
+			needs_point = needs_point,
+			settled = settled,
+			pulse_ticks = pulse_ticks,
+			cost = gold_before - gold_after,
+			gold = gold_after,
+			tick = finite_num(store.tick) or 0,
+			tower = serialize_tower(e, store),
+		}
+		if needs_point then
+			resp_data.target = { x = round2(wx), y = round2(wy) }
+		end
+		return { ok = true, data = resp_data }
+	end
+
+	local function handle_point_tower(params)
+		params = type(params) == "table" and params or {}
+		local ok_w, code_w, msg_w, g = M.assert_write_allowed()
+		if not ok_w then
+			return err_resp(code_w, msg_w)
+		end
+
+		local store = g.store
+		local e = find_tower_entity(store, params)
+		if not e then
+			return err_resp("INVALID_TARGET", "Tower not found")
+		end
+		if e.tower.type == "build_animation" then
+			return err_resp("TOWER_UNDER_CONSTRUCTION", "Tower is still under construction")
+		end
+		if e.tower.blocked == true then
+			return err_resp("TOWER_BLOCKED", "Tower is currently blocked; unblock it first")
+		end
+
+		local menu_items = get_tower_menu_items(e)
+		local has_point = false
+		if type(menu_items) == "table" then
+			for _, item in ipairs(menu_items) do
+				if type(item) == "table" and item.action == "tw_point" then
+					has_point = true
+					break
+				end
+			end
+		end
+		if not has_point then
+			return err_resp("ACTION_UNAVAILABLE", "Tower does not support tw_point")
+		end
+
+		local us = type(e.user_selection) == "table" and e.user_selection or nil
+		if not us then
+			return err_resp("ACTION_UNAVAILABLE", "Tower lacks user_selection component")
+		end
+		if us.allowed ~= true then
+			local ray_locked = (type(e.powers) == "table" and type(e.powers.ray) == "table"
+				and (finite_num(e.powers.ray.level) or 0) <= 0)
+			if ray_locked then
+				return err_resp("POWER_LOCKED", "Tower ray power must be unlocked (level >= 1) before firing")
+			end
+			return err_resp("ON_COOLDOWN", "Tower point attack is not charged yet (user_selection.allowed ~= true)")
+		end
+
+		local needs_point = not (us.ignore_point == true)
+		local wx, wy = nil, nil
+		if needs_point then
+			wx = finite_num(params.x)
+			wy = finite_num(params.y)
+			if wx == nil or wy == nil then
+				return err_resp("INVALID_PARAMS", "Fields 'x' and 'y' must be finite numbers for point_tower")
+			end
+			if type(us.can_select_point_fn) == "function" then
+				local ok_cf, allowed = pcall(us.can_select_point_fn, e, wx, wy, store)
+				if not ok_cf then
+					return err_resp("INTERNAL_ERROR", "can_select_point_fn error: " .. tostring(allowed))
+				end
+				if not allowed then
+					return err_resp("INVALID_TARGET_POS", "Target coordinates rejected by tower can_select_point_fn")
+				end
+			end
+			-- Native front-door write (verified game_gui.lua P#301 & P#279)
+			us.in_progress = false
+			us.new_pos = make_vec(wx, wy)
+		else
+			us.in_progress = false
+		end
+
+		local pulse_ticks, settled = pulse_sim_ticks(g, 2, function()
+			return us.new_pos == nil and us.allowed ~= true
+		end)
+
+		local resp_data = {
+			action = "point_tower",
+			needs_point = needs_point,
+			settled = settled,
+			pulse_ticks = pulse_ticks,
+			tick = finite_num(store.tick) or 0,
+			tower = serialize_tower(e, store),
+		}
+		if needs_point then
+			resp_data.target = { x = round2(wx), y = round2(wy) }
+		end
+		return { ok = true, data = resp_data }
+	end
+
 	local function handle_restart_level()
-		local ok_w, code_w, msg_w, g = M.assert_write_allowed({ allow_outcome = true, allow_pause_menu = true })
+		local ok_w, code_w, msg_w, g = M.assert_write_allowed({ allow_outcome = true, allow_pause_menu = true, allow_gui_hidden = true })
 		if not ok_w then
 			return err_resp(code_w, msg_w)
 		end
@@ -3041,7 +5632,10 @@ function BridgeCore.create(config)
 			return err_resp("NOTIFICATION_UNAVAILABLE", "game_gui.notiview:hide() is not available")
 		end
 
-		-- Call native NotificationView:hide() with NO arguments (passing no_transition=true is for multi-page b_next only).
+		-- Verified in all-desktop/game_gui.lua P#227-232: clearing nv.show_next matches native skip button
+		-- and prevents multi-page notifications (TUTORIAL_1 -> TUTORIAL_2 -> ...) from re-opening page 2.
+		local cleared_show_next = (nv.show_next ~= nil)
+		nv.show_next = nil
 		nv:hide()
 
 		local keep_paused = (params.keep_paused ~= false)
@@ -3055,6 +5649,7 @@ function BridgeCore.create(config)
 			data = {
 				action = "dismiss_notification",
 				dismissing = true,
+				cleared_show_next = cleared_show_next,
 				notification_open = is_notification_open(g),
 				paused = (type(g.store) == "table" and g.store.paused == true) or false,
 				tick = (type(g.store) == "table" and finite_num(g.store.tick)) or 0,
@@ -3075,6 +5670,10 @@ function BridgeCore.create(config)
 		set_rally_point = handle_set_rally_point,
 		move_hero = handle_move_hero,
 		cast_ability = handle_cast_ability,
+		click_entity = handle_click_entity,
+		buy_tower_soldier = handle_buy_tower_soldier,
+		buy_tower_attack = handle_buy_tower_attack,
+		point_tower = handle_point_tower,
 		send_next_wave = handle_send_next_wave,
 		dismiss_notification = handle_dismiss_notification,
 		restart_level = handle_restart_level,
@@ -3236,7 +5835,7 @@ function BridgeCore.create(config)
 			return
 		end
 		M.pending_restart = false
-		local ok_w, code_w, msg_w, g = M.assert_write_allowed({ allow_outcome = true, allow_pause_menu = true })
+		local ok_w, code_w, msg_w, g = M.assert_write_allowed({ allow_outcome = true, allow_pause_menu = true, allow_gui_hidden = true })
 		if not ok_w then
 			log_msg("error", "Deferred restart aborted (%s): %s", tostring(code_w), tostring(msg_w))
 			return
