@@ -504,7 +504,7 @@ class TestPhase3MCPBridge(unittest.TestCase):
         self.assertNotIn("iVBOR", text_block.text)
         self.assertNotIn("data:image", text_block.text)
 
-        overlay_file = self.sandbox / "latest_overlay.png"
+        overlay_file = self.sandbox / "kr3" / "latest_overlay.png"
         self.assertTrue(overlay_file.is_file())
         with PILImage.open(overlay_file) as im:
             self.assertLessEqual(max(im.size), 1024)

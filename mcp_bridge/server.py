@@ -64,9 +64,10 @@ def create_server(
     @mcp.tool(
         name="observe",
         description=(
-            "Read a compact tactical digest of the current battle (lane pressure, top threats, 1s lead strike "
-            "clusters, choke slots, affordable build/upgrade/power options, heroes, abilities, notification_open, and incremental events). "
-            "Set include_map=True to also return a native 2D tactical overlay image (<=1024px) saved to latest_overlay.png."
+            "Read a compact tactical digest of the current battle (lane pressure, skull-flag next_wave preview "
+            "with seen/unseen mask, top threats with control/immunity tags, 1s lead strike clusters, choke slots, "
+            "tower refund_gold/soldiers/affordable & shortfall hints, heroes, abilities, notification_open, and incremental events). "
+            "Set include_map=True to also return a native 2D tactical overlay image (<=1024px) saved per game_id."
         ),
     )
     def observe(
@@ -86,8 +87,9 @@ def create_server(
         description=(
             "Deep read-only inspection without bloating observe(). "
             "target: 'topology' (full holder coverage, choke points, rally candidates, lead clusters), "
-            "'tower' (all options & topology for holder_id), 'notes' (dimension-isolated hard facts for this stage), "
-            "'blackbox' (current run attribution), or 'waves' (requires allow_wave_peek=True)."
+            "'tower' (all build/upgrade/power options including unaffordable prices, shortfall, and multi-tier range coverage deltas), "
+            "'notes' (dimension-isolated hard facts & observed_waves for this stage), "
+            "'blackbox' (current run attribution & leak tower snapshots), or 'waves' (requires allow_wave_peek=True)."
         ),
     )
     def inspect(
@@ -136,10 +138,11 @@ def create_server(
     @mcp.tool(
         name="execute",
         description=(
-            "Configure auto-pause triggers, unpause battle to advance up to max_seconds of simulation time, "
-            "and block until an auto-pause trigger, battle outcome, or popup occurs (guarded by host wall-clock watchdog). "
-            "Returns the fresh observe tactical digest, incremental events, stop_reason, and automatic blackbox attribution "
-            "if victory/defeat occurred."
+            "Configure auto-pause triggers (pause_on supports wave_start, new_enemy_type, leak_danger, hero_died, "
+            "life_lost, next_wave_ready, path_activated, build_complete; leak_danger supports two-tier warning/critical "
+            "thresholds via leak_danger_nodes / leak_critical_nodes / leak_critical_eta), unpause battle to advance up to "
+            "max_seconds of simulation time, and block until a trigger, battle outcome, or popup occurs. "
+            "Returns the fresh observe tactical digest, incremental events, stop_reason, and automatic blackbox attribution."
         ),
     )
     def execute(
@@ -148,6 +151,8 @@ def create_server(
         gold_trigger: int | None = None,
         hero_low_hp: float | None = None,
         leak_danger_nodes: float | None = None,
+        leak_critical_nodes: float | None = None,
+        leak_critical_eta: float | None = None,
         include_map: bool = False,
     ) -> types.CallToolResult:
         try:
@@ -157,6 +162,8 @@ def create_server(
                 gold_trigger=gold_trigger,
                 hero_low_hp=hero_low_hp,
                 leak_danger_nodes=leak_danger_nodes,
+                leak_critical_nodes=leak_critical_nodes,
+                leak_critical_eta=leak_critical_eta,
                 include_map=include_map,
             )
             return _ok_result(payload, image_path=img_path)

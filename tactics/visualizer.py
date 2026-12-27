@@ -77,6 +77,63 @@ def _draw_arrow(
     draw.polygon([tip, left, right], fill=color)
 
 
+def _cluster_markers(
+    items: list[dict[str, Any]],
+    *,
+    radius_px: float = 22.0,
+) -> list[dict[str, Any]]:
+    """Group co-located screen-space markers (e.g. shared spawn/exit points) into merged pills."""
+    clusters: list[dict[str, Any]] = []
+    for item in items:
+        ix, iy = float(item["x"]), float(item["y"])
+        placed = False
+        for cl in clusters:
+            if math.hypot(ix - cl["x"], iy - cl["y"]) <= radius_px:
+                cl["items"].append(item)
+                n = len(cl["items"])
+                cl["x"] = sum(float(m["x"]) for m in cl["items"]) / n
+                cl["y"] = sum(float(m["y"]) for m in cl["items"]) / n
+                placed = True
+                break
+        if not placed:
+            clusters.append({"x": ix, "y": iy, "items": [item]})
+    return clusters
+
+
+def _draw_pill_label(
+    draw: ImageDraw.ImageDraw,
+    cx: float,
+    cy: float,
+    text: str,
+    font: ImageFont.ImageFont,
+    *,
+    fill: tuple[int, int, int, int],
+    outline: tuple[int, int, int, int],
+    text_fill: tuple[int, int, int],
+    bounds: tuple[float, float, float, float],
+    pad_x: int = 5,
+    pad_y: int = 3,
+    outline_width: int = 1,
+    halo_outline: tuple[int, int, int, int] | None = None,
+) -> tuple[float, float]:
+    """Draw a dynamic-width rounded badge clamped inside `bounds=(min_x, min_y, max_x, max_y)`."""
+    bbox = draw.textbbox((0, 0), text, font=font)
+    tw = max(8, bbox[2] - bbox[0])
+    th = max(8, bbox[3] - bbox[1])
+    half_w = tw * 0.5 + pad_x
+    half_h = th * 0.5 + pad_y
+    min_bx, min_by, max_bx, max_by = bounds
+    x = max(min_bx + half_w, min(max_bx - half_w, cx))
+    y = max(min_by + half_h, min(max_by - half_h, cy))
+    box = [x - half_w, y - half_h, x + half_w, y + half_h]
+    if halo_outline is not None:
+        halo = [box[0] - 3, box[1] - 3, box[2] + 3, box[3] + 3]
+        draw.rounded_rectangle(halo, radius=7, outline=halo_outline, width=2)
+    draw.rounded_rectangle(box, radius=5, fill=fill, outline=outline, width=outline_width)
+    draw.text((x - tw * 0.5 - bbox[0], y - th * 0.5 - bbox[1]), text, fill=text_fill, font=font)
+    return (x, y)
+
+
 def render_tactical_map(
     state: dict[str, Any],
     output_path: Path | str,
@@ -130,31 +187,148 @@ def render_tactical_map(
     for gy in range(hud_h, hud_h + map_h, 64):
         draw.line([(0, gy), (img_w, gy)], fill=(28, 35, 48, 255), width=1)
 
-    # 1. Draw paths, direction arrows, SPAWN, and EXIT badges
+    # 1. Draw paths, direction arrows, merged SPAWN/EXIT badges, incoming-wave highlights, and mid-path P# tags
+    raw_nw = battle.get("next_wave")
+    next_wave_paths: set[int] = set()
+    if isinstance(raw_nw, dict) and raw_nw.get("ready"):
+        for pi in raw_nw.get("paths") or []:
+            try:
+                next_wave_paths.add(int(pi))
+            except (TypeError, ValueError):
+                pass
+
+    map_bounds = (4.0, float(hud_h + 4), float(img_w - 4), float(hud_h + map_h - 4))
+    spawn_points: list[dict[str, Any]] = []
+    exit_points: list[dict[str, Any]] = []
+    path_polylines: list[tuple[int, bool, list[tuple[float, float]]]] = []
+
     for p in paths:
         wps = p.get("waypoints") or []
         if len(wps) < 2:
             continue
-        active = p.get("active", True)
+        active = bool(p.get("active", True))
         pts = [w2p(float(wp["x"]), float(wp["y"])) for wp in wps if wp.get("x") is not None and wp.get("y") is not None]
         if len(pts) < 2:
             continue
-        road_color = (72, 82, 98, 255) if active else (45, 50, 60, 180)
-        center_color = (120, 138, 165, 220) if active else (65, 70, 82, 160)
+        pi = int(p.get("path_index") or 0)
+        is_incoming = pi in next_wave_paths
+        road_color = (82, 92, 108, 255) if active else (45, 50, 60, 180)
+        center_color = (245, 195, 75, 235) if is_incoming else ((120, 138, 165, 220) if active else (65, 70, 82, 160))
         draw.line(pts, fill=road_color, width=max(10, int(round(18 * scale))), joint="curve")
-        draw.line(pts, fill=center_color, width=2)
+        draw.line(pts, fill=center_color, width=3 if is_incoming else 2)
 
         arrow_stride = max(1, len(pts) // 5)
+        arrow_col = (255, 215, 95) if is_incoming else (180, 200, 225)
         for i in range(0, len(pts) - 1, arrow_stride):
-            _draw_arrow(draw, pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1], (180, 200, 225))
+            _draw_arrow(draw, pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1], arrow_col)
 
-        sx, sy = pts[0]
-        ex, ey = pts[-1]
-        pi = p.get("path_index", "?")
-        draw.ellipse([sx - 9, sy - 9, sx + 9, sy + 9], fill=(39, 174, 96, 230), outline=(255, 255, 255, 220))
-        draw.text((sx - 6, sy - 5), f"S{pi}", fill=(255, 255, 255), font=font)
-        draw.rectangle([ex - 16, ey - 8, ex + 16, ey + 8], fill=(214, 48, 49, 235), outline=(255, 255, 255, 220))
-        draw.text((ex - 12, ey - 5), "EXIT", fill=(255, 255, 255), font=font)
+        spawn_points.append({"x": pts[0][0], "y": pts[0][1], "pi": pi, "active": active})
+        exit_points.append({"x": pts[-1][0], "y": pts[-1][1], "pi": pi, "active": active})
+        path_polylines.append((pi, active, pts))
+
+    placed_badges: list[tuple[float, float]] = []
+    spawn_labels: list[str] = []
+    for cl in _cluster_markers(spawn_points, radius_px=22.0):
+        pis = sorted({int(m["pi"]) for m in cl["items"]})
+        any_active = any(bool(m["active"]) for m in cl["items"])
+        any_incoming = any(pi in next_wave_paths for pi in pis)
+        label = "/".join(f"S{pi}" for pi in pis)
+        if any_incoming:
+            label = f"!{label}"
+            fill = (245, 166, 35, 245)
+            outline = (255, 245, 180, 255)
+            text_fill = (15, 18, 24)
+            halo = (255, 215, 64, 240)
+        elif any_active:
+            fill = (39, 174, 96, 235)
+            outline = (255, 255, 255, 220)
+            text_fill = (255, 255, 255)
+            halo = None
+        else:
+            fill = (70, 78, 92, 215)
+            outline = (160, 170, 185, 200)
+            text_fill = (210, 215, 225)
+            halo = None
+        bx, by = _draw_pill_label(
+            draw,
+            cl["x"],
+            cl["y"],
+            label,
+            font,
+            fill=fill,
+            outline=outline,
+            text_fill=text_fill,
+            bounds=map_bounds,
+            outline_width=2 if any_incoming else 1,
+            halo_outline=halo,
+        )
+        placed_badges.append((bx, by))
+        spawn_labels.append(label)
+
+    for cl in _cluster_markers(exit_points, radius_px=22.0):
+        bx, by = _draw_pill_label(
+            draw,
+            cl["x"],
+            cl["y"],
+            "EXIT",
+            font,
+            fill=(214, 48, 49, 235),
+            outline=(255, 255, 255, 220),
+            text_fill=(255, 255, 255),
+            bounds=map_bounds,
+        )
+        placed_badges.append((bx, by))
+
+    # Draw collision-avoiding mid-path lane badges (P1, P2, ...) for overlapping branches
+    mid_path_labels: list[str] = []
+    cand_fracs = (0.50, 0.35, 0.65, 0.25, 0.75, 0.42, 0.58)
+    for pi, active, pts in path_polylines:
+        seg_lens = [math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]) for i in range(len(pts) - 1)]
+        total_len = sum(seg_lens)
+        if total_len <= 1e-3:
+            continue
+
+        def _point_at_frac(frac: float) -> tuple[float, float]:
+            target = total_len * frac
+            acc = 0.0
+            for idx_s, sl in enumerate(seg_lens):
+                if acc + sl >= target and sl > 1e-6:
+                    t = (target - acc) / sl
+                    return (
+                        pts[idx_s][0] + (pts[idx_s + 1][0] - pts[idx_s][0]) * t,
+                        pts[idx_s][1] + (pts[idx_s + 1][1] - pts[idx_s][1]) * t,
+                    )
+                acc += sl
+            return pts[len(pts) // 2]
+
+        best_pt = _point_at_frac(0.50)
+        best_min_dist = -1.0
+        for frac in cand_fracs:
+            cand = _point_at_frac(frac)
+            min_d = min((math.hypot(cand[0] - bx, cand[1] - by) for bx, by in placed_badges), default=1e9)
+            if min_d > best_min_dist:
+                best_min_dist = min_d
+                best_pt = cand
+            if min_d >= 28.0:
+                break
+
+        is_incoming = pi in next_wave_paths
+        p_label = f"P{pi}"
+        bx, by = _draw_pill_label(
+            draw,
+            best_pt[0],
+            best_pt[1],
+            p_label,
+            font,
+            fill=(40, 48, 66, 225) if active else (32, 36, 46, 185),
+            outline=(255, 205, 70, 245) if is_incoming else ((155, 180, 215, 220) if active else (95, 105, 120, 180)),
+            text_fill=(255, 225, 110) if is_incoming else ((220, 232, 248) if active else (150, 160, 175)),
+            bounds=map_bounds,
+            pad_x=4,
+            pad_y=2,
+        )
+        placed_badges.append((bx, by))
+        mid_path_labels.append(p_label)
 
     # 2. Draw tower attack range ellipses (faint translucent layer underneath markers)
     for t in towers:
@@ -252,16 +426,21 @@ def render_tactical_map(
     # 7. HUD Header & Compact Legend Footer
     draw.rectangle([0, 0, img_w, hud_h], fill=(10, 13, 20, 255))
     status_tag = "PAUSED" if state.get("paused") else "LIVE"
+    next_tag = ""
+    if isinstance(raw_nw, dict) and raw_nw.get("ready") and next_wave_paths:
+        pstr = ",".join(str(p) for p in sorted(next_wave_paths))
+        nw_num = raw_nw.get("wave_number", "?")
+        next_tag = f" | Next W{nw_num} P[{pstr}]"
     hud_text = (
         f"{str(state.get('game', 'kr')).upper()} L{battle.get('level_idx', '?')} | "
         f"Wave {battle.get('wave_group_number', 0)}/{battle.get('wave_group_total', 0)} | "
         f"Gold {battle.get('gold', 0)} | Lives {battle.get('lives', 0)} | "
-        f"Enemies {len(enemies)} | {status_tag}"
+        f"Enemies {len(enemies)} | {status_tag}{next_tag}"
     )
     draw.text((10, 10), hud_text, fill=(235, 242, 255), font=font)
 
     draw.rectangle([0, hud_h + map_h, img_w, img_h], fill=(10, 13, 20, 255))
-    legend = "Legend: T#=Holder (Cyan=Choke) | A/B/M/E=Tower | H=Hero | Red=Mob Silver=Armor Mag=MRes Cyan=Fly | +=1s Lead"
+    legend = "Legend: !S#=NextWave P#=Path T#=Holder(Cyan=Choke) A/B/M/E=Tower H=Hero | Red=Mob Silver=Arm Mag=MRes Cyan=Fly"
     draw.text((10, hud_h + map_h + 6), legend, fill=(170, 185, 205), font=font)
 
     out_path = Path(output_path)
@@ -272,4 +451,6 @@ def render_tactical_map(
         "width": img_w,
         "height": img_h,
         "bytes": out_path.stat().st_size,
+        "spawn_labels": spawn_labels,
+        "mid_path_labels": mid_path_labels,
     }

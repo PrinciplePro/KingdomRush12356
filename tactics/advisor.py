@@ -74,8 +74,9 @@ def summarize_state(
             lp["magic_res_count"] += 1
 
     # Compact top threats (already sorted by nodes_to_goal ascending from bridge)
-    threats = [
-        {
+    threats: list[dict[str, Any]] = []
+    for e in enemies[:max_threats]:
+        threat: dict[str, Any] = {
             "id": e.get("id"),
             "template": e.get("template_name"),
             "hp": e.get("hp"),
@@ -88,28 +89,50 @@ def summarize_state(
             "nodes_to_goal": e.get("nodes_to_goal"),
             "pos": e.get("pos"),
         }
-        for e in enemies[:max_threats]
-    ]
+        if e.get("blocked"):
+            threat["blocked"] = True
+        if e.get("stunned"):
+            threat["stunned"] = True
+        sf = e.get("slow_factor")
+        if sf is not None and float(sf) < 0.999:
+            threat["slow_factor"] = sf
+        if e.get("is_boss"):
+            threat["is_boss"] = True
+        if e.get("is_miniboss"):
+            threat["is_miniboss"] = True
+        if e.get("ranged"):
+            threat["ranged"] = True
+        if e.get("stealth"):
+            threat["stealth"] = True
+        imm = e.get("immune_to")
+        if imm:
+            threat["immune_to"] = imm
+        threats.append(threat)
 
-    # Compact tower & holder roster enriched with topology + affordable actions
+    # Compact tower & holder roster enriched with topology + affordable actions & compact shortfall hints
+    cur_gold = float(battle.get("gold") or 0.0)
     topo_map = topo.get("towers") or {}
     tower_digest: list[dict[str, Any]] = []
     for t in towers:
         hk = str(t.get("holder_id") if t.get("holder_id") is not None else t.get("id"))
         tm = topo_map.get(hk) or {}
+        build_opts = t.get("build_options") or []
+        upgrade_opts = t.get("upgrade_options") or []
+        power_opts = t.get("power_options") or []
+
         affordable_builds = [
             {"template": o["template"], "target": o.get("target_template"), "price": o.get("price")}
-            for o in (t.get("build_options") or [])
+            for o in build_opts
             if o.get("affordable")
         ]
         affordable_upgrades = [
             {"template": o["template"], "price": o.get("price")}
-            for o in (t.get("upgrade_options") or [])
+            for o in upgrade_opts
             if o.get("affordable")
         ]
         affordable_powers = [
             {"power": o["power"], "level": o.get("level"), "max_level": o.get("max_level"), "price": o.get("price")}
-            for o in (t.get("power_options") or [])
+            for o in power_opts
             if o.get("affordable")
         ]
         entry: dict[str, Any] = {
@@ -128,6 +151,10 @@ def summarize_state(
             "dist_to_exit": tm.get("min_dist_to_exit"),
             "pos": t.get("pos"),
         }
+        if t.get("refund_gold") is not None:
+            entry["refund_gold"] = t["refund_gold"]
+        if isinstance(t.get("soldiers"), dict):
+            entry["soldiers"] = t["soldiers"]
         if t.get("can_rally"):
             entry["rally_pos"] = t.get("rally_pos")
             entry["rally_candidates"] = (tm.get("rally_candidates") or [])[:2]
@@ -135,10 +162,31 @@ def summarize_state(
             entry["rally_candidates"] = (tm.get("rally_candidates") or [])[:1]
         if affordable_builds:
             entry["affordable_builds"] = affordable_builds
+        elif t.get("is_holder") and build_opts:
+            prices = [o["price"] for o in build_opts if o.get("price") is not None]
+            if prices:
+                entry["min_build_cost"] = min(prices)
         if affordable_upgrades:
             entry["affordable_upgrades"] = affordable_upgrades
         if affordable_powers:
             entry["affordable_powers"] = affordable_powers
+
+        if not t.get("is_holder") and not t.get("constructing"):
+            next_upgrades: list[dict[str, Any]] = []
+            for o in upgrade_opts:
+                if not o.get("affordable") and o.get("price") is not None:
+                    p_val = int(o["price"])
+                    next_upgrades.append(
+                        {"template": o["template"], "price": p_val, "need": max(0, int(round(p_val - cur_gold)))}
+                    )
+            for o in power_opts:
+                if not o.get("affordable") and not o.get("maxed") and o.get("price") is not None:
+                    p_val = int(o["price"])
+                    next_upgrades.append(
+                        {"power": o["power"], "price": p_val, "need": max(0, int(round(p_val - cur_gold)))}
+                    )
+            if next_upgrades:
+                entry["next_upgrades"] = next_upgrades
         tower_digest.append(entry)
 
     # Compact heroes & abilities
@@ -167,6 +215,33 @@ def summarize_state(
         for a in abilities
     ]
 
+    battle_digest: dict[str, Any] = {
+        "level_idx": battle.get("level_idx"),
+        "mode": battle.get("level_mode"),
+        "difficulty": battle.get("level_difficulty"),
+        "wave": f"{battle.get('wave_group_number', 0)}/{battle.get('wave_group_total', 0)}",
+        "next_wave_ready": bool(battle.get("next_wave_group_ready")),
+        "lives": battle.get("lives", 0),
+        "gold": battle.get("gold", 0),
+        "tick": battle.get("tick", 0),
+        "tick_ts": battle.get("tick_ts", 0),
+        "outcome": battle.get("game_outcome"),
+    }
+    raw_nw = battle.get("next_wave")
+    if isinstance(raw_nw, dict) and raw_nw.get("ready"):
+        nw_digest: dict[str, Any] = {
+            "wave": raw_nw.get("wave_number"),
+            "paths": raw_nw.get("paths") or [],
+            "enemies": raw_nw.get("enemies") or [],
+        }
+        if raw_nw.get("has_flying"):
+            nw_digest["has_flying"] = True
+        if raw_nw.get("countdown_sec") is not None:
+            nw_digest["countdown_sec"] = raw_nw["countdown_sec"]
+        if (raw_nw.get("early_call_gold") or 0) > 0:
+            nw_digest["early_call_gold"] = raw_nw["early_call_gold"]
+        battle_digest["next_wave"] = nw_digest
+
     summary: dict[str, Any] = {
         "game": state.get("game"),
         "screen": state.get("screen"),
@@ -176,18 +251,7 @@ def summarize_state(
         "pause_menu_open": bool(state.get("pause_menu_open")),
         "notification_open": bool(state.get("notification_open")),
         "last_auto_pause": state.get("last_auto_pause"),
-        "battle": {
-            "level_idx": battle.get("level_idx"),
-            "mode": battle.get("level_mode"),
-            "difficulty": battle.get("level_difficulty"),
-            "wave": f"{battle.get('wave_group_number', 0)}/{battle.get('wave_group_total', 0)}",
-            "next_wave_ready": bool(battle.get("next_wave_group_ready")),
-            "lives": battle.get("lives", 0),
-            "gold": battle.get("gold", 0),
-            "tick": battle.get("tick", 0),
-            "tick_ts": battle.get("tick_ts", 0),
-            "outcome": battle.get("game_outcome"),
-        },
+        "battle": battle_digest,
         "enemy_count": len(enemies),
         "lane_pressure": lane_pressure,
         "top_threats": threats,

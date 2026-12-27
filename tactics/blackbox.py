@@ -34,6 +34,10 @@ class BlackboxRecorder:
         self.started_at = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
         self.observed_enemies: dict[str, dict[str, Any]] = {}
+        self.observed_waves: dict[str, dict[str, Any]] = {}
+        self._seen_enemy_ids: set[Any] = set()
+        self._last_built_towers: list[dict[str, Any]] | None = None
+        self._leak_tower_snapshots: dict[int, list[dict[str, Any]]] = {}
         self.events: list[dict[str, Any]] = []
         self._seen_event_seqs: set[int] = set()
         self.actions: list[dict[str, Any]] = []
@@ -62,6 +66,21 @@ class BlackboxRecorder:
             if battle.get("game_outcome") is not None:
                 self.outcome = battle["game_outcome"]
 
+        if isinstance(state.get("towers"), list):
+            built: list[dict[str, Any]] = []
+            for t in state["towers"]:
+                if not isinstance(t, dict) or t.get("is_holder"):
+                    continue
+                hk = t.get("holder_id") if t.get("holder_id") is not None else t.get("id")
+                built.append(
+                    {
+                        "slot": f"T{hk}",
+                        "template": t.get("template_name"),
+                        "level": t.get("level"),
+                    }
+                )
+            self._last_built_towers = built
+
         cur_wave = int((battle or {}).get("wave_group_number") or 0)
         for e in state.get("enemies") or []:
             tname = e.get("template_name")
@@ -85,6 +104,25 @@ class BlackboxRecorder:
                 prev["flying"] = prev["flying"] or bool(e.get("flying"))
                 prev["lives_cost"] = max(prev["lives_cost"], int(e.get("lives_cost") or 1))
 
+            if cur_wave > 0:
+                eid = e.get("id")
+                is_new_enemy = (eid is None) or (eid not in self._seen_enemy_ids)
+                if is_new_enemy:
+                    if eid is not None:
+                        self._seen_enemy_ids.add(eid)
+                    wk = str(cur_wave)
+                    wrec = self.observed_waves.setdefault(wk, {"paths": [], "enemies": {}})
+                    pi = e.get("path_index")
+                    if pi is not None:
+                        pi_int = int(pi)
+                        if pi_int not in wrec["paths"]:
+                            wrec["paths"].append(pi_int)
+                            wrec["paths"].sort()
+                    if eid is not None:
+                        wrec["enemies"][tname] = wrec["enemies"].get(tname, 0) + 1
+                    else:
+                        wrec["enemies"][tname] = max(wrec["enemies"].get(tname, 0), 1)
+
     def record_events(self, events: list[dict[str, Any]]) -> int:
         added = 0
         for ev in events:
@@ -94,7 +132,10 @@ class BlackboxRecorder:
                     continue
                 self._seen_event_seqs.add(seq)
             self.events.append(ev)
+            ev_idx = len(self.events) - 1
             added += 1
+            if ev.get("type") == "enemy_leaked" and self._last_built_towers is not None:
+                self._leak_tower_snapshots[ev_idx] = [dict(t) for t in self._last_built_towers]
             if ev.get("type") == "game_outcome":
                 data = ev.get("data") or {}
                 if isinstance(data.get("outcome"), dict):
@@ -140,7 +181,7 @@ class BlackboxRecorder:
             if tag not in root_causes:
                 root_causes.append(tag)
 
-        for ev in self.events:
+        for ev_idx, ev in enumerate(self.events):
             etype = ev.get("type")
             d = ev.get("data") or {}
             wave = int(ev.get("wave") or 0)
@@ -155,7 +196,7 @@ class BlackboxRecorder:
                 idle_gold = int(d.get("idle_gold") or 0)
                 ready_abilities = list(d.get("ready_abilities") or [])
 
-                leak_entry = {
+                leak_entry: dict[str, Any] = {
                     "wave": wave,
                     "tick": ev.get("tick", 0),
                     "path_index": pi,
@@ -167,6 +208,10 @@ class BlackboxRecorder:
                     "idle_gold": idle_gold,
                     "ready_abilities": ready_abilities,
                 }
+                if ev_idx in self._leak_tower_snapshots:
+                    leak_entry["towers_at_leak"] = [dict(t) for t in self._leak_tower_snapshots[ev_idx]]
+                elif isinstance(d.get("towers_at_leak"), list):
+                    leak_entry["towers_at_leak"] = list(d["towers_at_leak"])
                 leaks.append(leak_entry)
 
                 wk = str(wave)
@@ -259,6 +304,7 @@ class BlackboxRecorder:
             },
             "root_causes": root_causes,
             "observed_enemies": self.observed_enemies,
+            "observed_waves": self.observed_waves,
         }
 
     def save(self, filename: str | None = None) -> Path:

@@ -321,16 +321,165 @@ def analyze_tower_topology(
     }
 
 
+def compute_range_coverage(
+    cx: float,
+    cy: float,
+    effective_range: float,
+    sampled_paths: dict[int, list[dict[str, float]]],
+    *,
+    aspect: float = DEFAULT_ELLIPSE_ASPECT,
+) -> dict[str, Any]:
+    """Compute deduplicated road coverage for an ellipse centered at `(cx, cy)` with radius `effective_range`."""
+    if effective_range <= 0.0 or not sampled_paths:
+        return {
+            "covered_paths": [],
+            "covered_length": 0.0,
+            "coverage_by_path": {},
+            "min_dist_to_exit": None,
+        }
+
+    coverage_by_path: dict[int, float] = {}
+    cell_path_len: dict[tuple[int, int], dict[int, float]] = {}
+    min_dist_to_exit: float | None = None
+
+    for pi, samples in sampled_paths.items():
+        path_cov = 0.0
+        for sp in samples:
+            sx, sy = sp["x"], sp["y"]
+            if _ellipse_dist(sx, sy, cx, cy, aspect=aspect) <= effective_range:
+                w = sp["seg_len"] if sp["seg_len"] > 0 else 6.0
+                path_cov += w
+                cell = _quantize_cell(sx, sy, cell_px=ROAD_DEDUP_CELL_PX)
+                pl = cell_path_len.setdefault(cell, {})
+                pl[pi] = pl.get(pi, 0.0) + w
+                if min_dist_to_exit is None or sp["to_exit"] < min_dist_to_exit:
+                    min_dist_to_exit = sp["to_exit"]
+        if path_cov > 0.0:
+            coverage_by_path[pi] = round(path_cov, 1)
+
+    unique_len = sum(max(pl.values()) for pl in cell_path_len.values())
+    return {
+        "covered_paths": sorted(coverage_by_path.keys()),
+        "covered_length": round(unique_len, 1),
+        "coverage_by_path": {str(k): v for k, v in coverage_by_path.items()},
+        "min_dist_to_exit": round(min_dist_to_exit, 1) if min_dist_to_exit is not None else None,
+    }
+
+
+def analyze_tower_upgrade_ranges(
+    tower: dict[str, Any],
+    paths: list[dict[str, Any]],
+    *,
+    gold: float | None = None,
+    aspect: float = DEFAULT_ELLIPSE_ASPECT,
+    sampled_paths: dict[int, list[dict[str, float]]] | None = None,
+) -> dict[str, Any]:
+    """Compute per-option affordability shortfall and multi-tier range coverage changes for `inspect(target='tower')`."""
+    sp = sampled_paths if sampled_paths is not None else _build_sampled_paths(paths)
+    pos = tower.get("pos") or {}
+    has_pos = isinstance(pos, dict) and pos.get("x") is not None and pos.get("y") is not None
+    ro = tower.get("range_offset") or {}
+    cx = (float(pos["x"]) + float(ro.get("x") or 0.0)) if has_pos else 0.0
+    cy = (float(pos["y"]) + float(ro.get("y") or 0.0)) if has_pos else 0.0
+
+    is_holder = bool(tower.get("is_holder"))
+    cur_range = 0.0 if is_holder else float(tower.get("attack_range") or tower.get("rally_range") or 0.0)
+    if has_pos and cur_range > 0.0:
+        cur_cov = compute_range_coverage(cx, cy, cur_range, sp, aspect=aspect)
+    else:
+        cur_cov = {"covered_paths": [], "covered_length": 0.0, "coverage_by_path": {}, "min_dist_to_exit": None}
+    base_paths = set(cur_cov["covered_paths"])
+    base_len = float(cur_cov["covered_length"])
+
+    def _shortfall(price: Any, affordable: bool) -> int | None:
+        if price is None:
+            return None
+        if affordable:
+            return 0
+        if gold is not None:
+            return max(0, int(round(float(price) - float(gold))))
+        return None
+
+    def _analyze_options(opts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for o in opts:
+            price = o.get("price")
+            affordable = bool(o.get("affordable"))
+            opt_range = o.get("range")
+            opt_rally_range = o.get("rally_range")
+            eff_r = float(opt_range) if opt_range is not None else (
+                float(opt_rally_range) if opt_rally_range is not None else None
+            )
+            item: dict[str, Any] = {
+                "template": o.get("template"),
+                "target_template": o.get("target_template") or o.get("template"),
+                "price": price,
+                "affordable": affordable,
+                "shortfall": _shortfall(price, affordable),
+            }
+            if opt_range is not None:
+                item["range"] = opt_range
+            if opt_rally_range is not None:
+                item["rally_range"] = opt_rally_range
+            if has_pos and eff_r is not None and eff_r > 0.0:
+                cov = compute_range_coverage(cx, cy, eff_r, sp, aspect=aspect)
+                item["covered_paths"] = cov["covered_paths"]
+                item["covered_length"] = cov["covered_length"]
+                item["length_delta"] = round(cov["covered_length"] - base_len, 1)
+                new_paths = [p for p in cov["covered_paths"] if p not in base_paths]
+                if new_paths:
+                    item["new_paths"] = new_paths
+            out.append(item)
+        return out
+
+    analyzed_powers: list[dict[str, Any]] = []
+    for p in tower.get("power_options") or []:
+        price = p.get("price")
+        maxed = bool(p.get("maxed"))
+        affordable = bool(p.get("affordable"))
+        analyzed_powers.append(
+            {
+                "power": p.get("power"),
+                "level": p.get("level"),
+                "max_level": p.get("max_level"),
+                "maxed": maxed,
+                "price": price,
+                "affordable": affordable,
+                "shortfall": 0 if maxed else _shortfall(price, affordable),
+            }
+        )
+
+    return {
+        "holder_id": tower.get("holder_id"),
+        "tower_id": tower.get("id"),
+        "current_range": round(cur_range, 1) if cur_range > 0.0 else None,
+        "current_covered_paths": cur_cov["covered_paths"],
+        "current_covered_length": cur_cov["covered_length"],
+        "refund_gold": tower.get("refund_gold"),
+        "build_options": _analyze_options(tower.get("build_options") or []),
+        "upgrade_options": _analyze_options(tower.get("upgrade_options") or []),
+        "power_options": analyzed_powers,
+    }
+
+
 def project_enemy_lead_pos(
     enemy: dict[str, Any],
     sampled_paths: dict[int, list[dict[str, float]]],
     lead_seconds: float = 1.0,
 ) -> tuple[float, float]:
-    """Project an enemy forward by `speed * lead_seconds` along its path polyline."""
+    """Project an enemy forward by `effective_speed * lead_seconds` along its path polyline.
+
+    Blocked or stunned enemies are projected with 0 lead (stay in place).
+    Note: KR's `mod_slow` mutates `e.motion.max_speed` directly, so `effective_speed` (and `speed`)
+    already reflect active slows — never multiply by `slow_factor` a second time.
+    """
     pos = enemy.get("pos") or {}
     ex = float(pos.get("x") or 0.0)
     ey = float(pos.get("y") or 0.0)
-    speed = float(enemy.get("speed") or 0.0)
+    if enemy.get("blocked") or enemy.get("stunned"):
+        return (ex, ey)
+    raw_eff = enemy.get("effective_speed")
+    speed = float(raw_eff) if raw_eff is not None else float(enemy.get("speed") or 0.0)
     pi = enemy.get("path_index")
     if speed <= 0.0 or lead_seconds <= 0.0 or pi is None or int(pi) not in sampled_paths:
         return (ex, ey)

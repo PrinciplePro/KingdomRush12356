@@ -17,7 +17,12 @@ from tactics.bridge_client import (
     KRBridgeClient,
 )
 from tactics.notes import load_note, update_note_from_analysis
-from tactics.topology import analyze_tower_topology, compute_enemy_clusters
+from tactics.topology import (
+    _build_sampled_paths,
+    analyze_tower_topology,
+    analyze_tower_upgrade_ranges,
+    compute_enemy_clusters,
+)
 from tactics.visualizer import render_tactical_map
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -44,7 +49,20 @@ VALID_PAUSE_ON_EVENTS: frozenset[str] = frozenset(
         "new_enemy_type",
         "leak_danger",
         "hero_died",
+        "life_lost",
+        "next_wave_ready",
+        "path_activated",
+        "build_complete",
     }
+)
+
+DEFAULT_PAUSE_ON_EVENTS: tuple[str, ...] = (
+    "wave_start",
+    "new_enemy_type",
+    "leak_danger",
+    "hero_died",
+    "life_lost",
+    "path_activated",
 )
 
 MAX_ACT_BATCH = 20
@@ -69,15 +87,9 @@ class TacticalSession:
         self.poll_interval = poll_interval
         self._client = KRBridgeClient(host=host, port=port, timeout=timeout)
 
-        if data_dir is not None:
-            base = Path(data_dir)
-            self.runs_dir = base / "runs"
-            self.notes_dir = base / "notes"
-            self.overlay_path = base / "latest_overlay.png"
-        else:
-            self.runs_dir = REPO_ROOT / "runs"
-            self.notes_dir = REPO_ROOT / "notes"
-            self.overlay_path = REPO_ROOT / "runs" / "latest_overlay.png"
+        self._base_data_dir: Path | None = Path(data_dir) if data_dir is not None else None
+        self._active_game_id: str = "unknown"
+        self.runs_dir, self.notes_dir, self.overlay_path = self._resolve_game_dirs(self._active_game_id)
 
         self._battle_key: tuple[Any, ...] | None = None
         self._recorder: BlackboxRecorder | None = None
@@ -85,6 +97,33 @@ class TacticalSession:
         self._outcome_finalized: bool = False
         self._last_attribution: dict[str, Any] | None = None
         self._pending_adjustments: list[str] = []
+
+    @staticmethod
+    def _sanitize_game_id(game_id: Any) -> str:
+        raw = str(game_id or "unknown").strip().lower()
+        cleaned = "".join(ch for ch in raw if ch.isalnum() or ch in ("_", "-"))
+        return cleaned or "unknown"
+
+    def _resolve_game_dirs(self, game_id: str | None = None) -> tuple[Path, Path, Path]:
+        gid = self._sanitize_game_id(game_id or self._active_game_id)
+        if self._base_data_dir is not None:
+            game_root = self._base_data_dir / gid
+            return (
+                game_root / "runs",
+                game_root / "notes",
+                game_root / "latest_overlay.png",
+            )
+        return (
+            REPO_ROOT / "runs" / gid,
+            REPO_ROOT / "notes" / gid,
+            REPO_ROOT / "runs" / gid / "latest_overlay.png",
+        )
+
+    def _sync_game_dirs(self, state: dict[str, Any]) -> None:
+        gid = self._sanitize_game_id(state.get("game"))
+        if gid != self._active_game_id:
+            self._active_game_id = gid
+        self.runs_dir, self.notes_dir, self.overlay_path = self._resolve_game_dirs(self._active_game_id)
 
     def close(self) -> None:
         self._client.close()
@@ -110,6 +149,7 @@ class TacticalSession:
         )
 
     def _reset_run_recorder(self, state: dict[str, Any]) -> None:
+        self._sync_game_dirs(state)
         battle = state.get("battle") or {}
         self._battle_key = self._extract_battle_key(state)
         self._recorder = BlackboxRecorder(
@@ -136,10 +176,11 @@ class TacticalSession:
 
         run_path = self._recorder.save()
         analysis = self._recorder.analyze()
+        _, note_dirs, _ = self._resolve_game_dirs(self._recorder.game_id)
         _, note_path = update_note_from_analysis(
             analysis,
             adjustments=merged_adj or None,
-            data_dir=self.notes_dir,
+            data_dir=note_dirs,
         )
         self._outcome_finalized = True
         self._last_attribution = {
@@ -164,6 +205,7 @@ class TacticalSession:
         advance_cursor: bool | None = None,
     ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any] | None]:
         state = self._call_bridge("get_state", allow_wave_peek=allow_wave_peek)
+        self._sync_game_dirs(state)
         key = self._extract_battle_key(state)
         state_event_seq = int(state.get("event_seq") or 0)
 
@@ -309,8 +351,10 @@ class TacticalSession:
         if target_norm == "tower":
             towers = state.get("towers") or []
             paths = state.get("paths") or []
+            battle_gold = (state.get("battle") or {}).get("gold")
             topo = analyze_tower_topology(towers, paths)
             topo_map = topo.get("towers") or {}
+            sampled_paths = _build_sampled_paths(paths)
             if holder_id is not None:
                 hk = str(holder_id)
                 found = next(
@@ -323,6 +367,12 @@ class TacticalSession:
                     "target": "tower",
                     "tower": found,
                     "topology": topo_map.get(str(found.get("holder_id"))),
+                    "upgrade_analysis": analyze_tower_upgrade_ranges(
+                        found,
+                        paths,
+                        gold=battle_gold,
+                        sampled_paths=sampled_paths,
+                    ),
                 }
             return {
                 "target": "tower",
@@ -330,6 +380,12 @@ class TacticalSession:
                     {
                         **t,
                         "topology": topo_map.get(str(t.get("holder_id"))),
+                        "upgrade_analysis": analyze_tower_upgrade_ranges(
+                            t,
+                            paths,
+                            gold=battle_gold,
+                            sampled_paths=sampled_paths,
+                        ),
                     }
                     for t in towers
                 ],
@@ -522,6 +578,8 @@ class TacticalSession:
         gold_trigger: int | None = None,
         hero_low_hp: float | None = None,
         leak_danger_nodes: float | None = None,
+        leak_critical_nodes: float | None = None,
+        leak_critical_eta: float | None = None,
         include_map: bool = False,
         watchdog_override: float | None = None,
     ) -> tuple[dict[str, Any], Path | None]:
@@ -532,7 +590,7 @@ class TacticalSession:
                 f"max_seconds must be in (0, {MAX_EXECUTE_SECONDS}], got {max_sec}",
             )
 
-        triggers = list(VALID_PAUSE_ON_EVENTS) if pause_on is None else [str(x) for x in pause_on]
+        triggers = list(DEFAULT_PAUSE_ON_EVENTS) if pause_on is None else [str(x) for x in pause_on]
         unknown_triggers = [t for t in triggers if t not in VALID_PAUSE_ON_EVENTS]
         if unknown_triggers:
             raise BridgeCommandError(
@@ -544,6 +602,12 @@ class TacticalSession:
             raise BridgeCommandError("INVALID_PARAMS", "gold_trigger must be >= 0")
         if hero_low_hp is not None and not (0.0 <= hero_low_hp < 1.0):
             raise BridgeCommandError("INVALID_PARAMS", "hero_low_hp must be in [0, 1)")
+        if leak_danger_nodes is not None and leak_danger_nodes < 0:
+            raise BridgeCommandError("INVALID_PARAMS", "leak_danger_nodes must be >= 0")
+        if leak_critical_nodes is not None and leak_critical_nodes < 0:
+            raise BridgeCommandError("INVALID_PARAMS", "leak_critical_nodes must be >= 0")
+        if leak_critical_eta is not None and leak_critical_eta < 0:
+            raise BridgeCommandError("INVALID_PARAMS", "leak_critical_eta must be >= 0")
 
         # Pre-flight battle gate check
         st_pre, _, attr_pre = self._sync_state_and_events(allow_wave_peek=False)
@@ -571,7 +635,13 @@ class TacticalSession:
             new_enemy_type=("new_enemy_type" in tset),
             leak_danger=("leak_danger" in tset),
             hero_died=("hero_died" in tset),
+            life_lost=("life_lost" in tset),
+            next_wave_ready=("next_wave_ready" in tset),
+            path_activated=("path_activated" in tset),
+            build_complete=("build_complete" in tset),
             leak_danger_nodes=leak_danger_nodes,
+            leak_critical_nodes=leak_critical_nodes,
+            leak_critical_eta=float(leak_critical_eta) if leak_critical_eta is not None else 0.0,
             max_run_seconds=max_sec,
             gold_threshold=float(gold_trigger) if gold_trigger is not None else 0.0,
             hero_low_hp=float(hero_low_hp) if hero_low_hp is not None else 0.0,

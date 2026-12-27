@@ -40,6 +40,7 @@ def _empty_note(game_id: str, level_idx: int, level_mode: int, level_difficulty:
         "attempts_count": 0,
         "best_stars": 0,
         "observed_enemies": {},
+        "observed_waves": {},
         "leak_facts": [],
         "attempt_history": [],
     }
@@ -131,6 +132,26 @@ def update_note_from_analysis(
                     int(prev.get("first_seen_wave") or info["first_seen_wave"]),
                     int(info["first_seen_wave"]),
                 )
+
+    # Merge per-wave observed path & enemy composition rhythm (strictly from live observation)
+    obs_waves = note.setdefault("observed_waves", {})
+    for wk, winfo in (analysis.get("observed_waves") or {}).items():
+        if not isinstance(winfo, dict):
+            continue
+        wk_str = str(wk)
+        prev_w = obs_waves.get(wk_str)
+        if prev_w is None:
+            prev_w = {"paths": [], "enemies": {}}
+            obs_waves[wk_str] = prev_w
+        merged_paths = set(int(p) for p in (prev_w.get("paths") or []))
+        merged_paths.update(int(p) for p in (winfo.get("paths") or []))
+        prev_w["paths"] = sorted(merged_paths)
+        prev_enemies = prev_w.setdefault("enemies", {})
+        for tname, cnt in (winfo.get("enemies") or {}).items():
+            prev_enemies[str(tname)] = max(int(prev_enemies.get(str(tname)) or 0), int(cnt or 0))
+    note["observed_waves"] = dict(
+        sorted(obs_waves.items(), key=lambda kv: (0, int(kv[0])) if str(kv[0]).isdigit() else (1, str(kv[0])))
+    )
 
     # Merge hard leak facts indexed by (wave, path_index, template_name)
     leak_index: dict[tuple[int, Any, str], dict[str, Any]] = {}

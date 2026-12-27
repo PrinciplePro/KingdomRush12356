@@ -11,7 +11,7 @@ local bit = require("bit")
 
 local BRIDGE_HOST = "127.0.0.1"
 local BRIDGE_PORT = 18770
-local BRIDGE_VERSION = "0.3.0-phase2"
+local BRIDGE_VERSION = "0.4.0-batch1"
 local MAX_LINE_BYTES = 65536
 local MAX_CLIENTS = 4
 local MAX_COMMANDS_PER_FRAME = 16
@@ -20,6 +20,49 @@ local EVENT_LOG_CAPACITY = 256
 local DEFAULT_ABILITY_SPECS = {
 	{ slot = 1, key = "power_1", id = "power_1", kind = "spell" },
 	{ slot = 2, key = "power_2", id = "power_2", kind = "reinforcements" },
+}
+
+-- Verified empirically from KR1/KR2/KR3 game_templates.lua & game_scripts.lua:
+-- Conditional summoners attach a barrack component at build time but only spawn rallyable
+-- units once their summon power reaches level >= 1. KR2 `mecha` spawns immediately on build.
+local SUMMON_POWER_REQUIREMENTS = {
+	sorcerer = "elemental",
+	necromancer = "rider",
+	frankenstein = "frankie",
+	druid = "nature",
+}
+
+-- Towers whose script only maintains a single summoned unit (template omits barrack.max_soldiers override).
+local SINGLE_SUMMON_TYPES = {
+	sorcerer = true,
+	necromancer = true,
+	frankenstein = true,
+	mecha = true,
+	baby_ashbite = true,
+}
+
+-- Verified from all/constants.lua L106-120 (identical across KR1/KR2/KR3).
+local DAMAGE_IMMUNITY_SPECS = {
+	{ global = "DAMAGE_TRUE", fallback = 1, tag = "true" },
+	{ global = "DAMAGE_PHYSICAL", fallback = 2, tag = "physical" },
+	{ global = "DAMAGE_MAGICAL", fallback = 4, tag = "magical" },
+	{ global = "DAMAGE_EXPLOSION", fallback = 8, tag = "explosion" },
+	{ global = "DAMAGE_ELECTRICAL", fallback = 16, tag = "electrical" },
+	{ global = "DAMAGE_POISON", fallback = 32, tag = "poison" },
+	{ global = "DAMAGE_INSTAKILL", fallback = 1024, tag = "instakill" },
+	{ global = "DAMAGE_DISINTEGRATE", fallback = 2048, tag = "disintegrate" },
+	{ global = "DAMAGE_EAT", fallback = 4096, tag = "eat" },
+}
+
+-- Verified tactical immunities on e.vis.bans (all/constants.lua L202-237).
+local VIS_BAN_IMMUNITY_SPECS = {
+	{ global = "F_BLOCK", fallback = 1, tag = "unblockable" },
+	{ global = "F_INSTAKILL", fallback = 524288, tag = "instakill" },
+	{ global = "F_POISON", fallback = 1048576, tag = "poison" },
+	{ global = "F_POLYMORPH", fallback = 2097152, tag = "polymorph" },
+	{ global = "F_STUN", fallback = 4194304, tag = "stun" },
+	{ global = "F_TELEPORT", fallback = 8388608, tag = "teleport" },
+	{ global = "F_FREEZE", fallback = 268435456, tag = "freeze" },
 }
 
 local BridgeCore = {}
@@ -47,11 +90,17 @@ function BridgeCore.create(config)
 			wave_start = true,
 			new_enemy_type = true,
 			leak_danger = true,
-			leak_danger_nodes = 12,
+			leak_danger_nodes = 30, -- Tier 1 warning threshold (nodes to goal)
+			leak_critical_nodes = 10, -- Tier 2 critical emergency threshold (nodes to goal)
+			leak_critical_eta = 0, -- >0 enables ETA-second critical leak threshold
 			max_run_seconds = 0, -- 0 disables simulation-clock timer auto-pause
 			gold_threshold = 0, -- 0 disables gold-threshold auto-pause
 			hero_low_hp = 0, -- (0, 1) fraction (e.g. 0.35); 0 disables
 			hero_died = true, -- triggers when any hero transitions alive -> dead
+			life_lost = true, -- triggers immediately on any life drop (including multi-life Boss)
+			next_wave_ready = false, -- edge-triggered once per wave (>1) when skull flag appears
+			path_activated = true, -- edge-triggered when an inactive path activates mid-battle
+			build_complete = false, -- edge-triggered when build_animation finishes into a tower
 		},
 		tracker = {
 			battle_key = nil,
@@ -59,10 +108,14 @@ function BridgeCore.create(config)
 			last_lives = nil,
 			last_outcome_reported = false,
 			seen_enemy_types = {},
-			leak_alerted_ids = {},
+			leak_alert_tier = {},
 			hero_dead_state = {},
 			hero_low_hp_alerted = {},
 			gold_threshold_armed = true,
+			life_lost_pending = nil,
+			last_wave_ready_idx = 1,
+			active_paths = nil,
+			constructing_holders = {},
 			run_start_tick_ts = nil,
 			was_paused = true,
 			last_auto_pause = nil,
@@ -314,10 +367,14 @@ function BridgeCore.create(config)
 		M.tracker.last_lives = nil
 		M.tracker.last_outcome_reported = false
 		M.tracker.seen_enemy_types = {}
-		M.tracker.leak_alerted_ids = {}
+		M.tracker.leak_alert_tier = {}
 		M.tracker.hero_dead_state = {}
 		M.tracker.hero_low_hp_alerted = {}
 		M.tracker.gold_threshold_armed = true
+		M.tracker.life_lost_pending = nil
+		M.tracker.last_wave_ready_idx = 1
+		M.tracker.active_paths = nil
+		M.tracker.constructing_holders = {}
 		M.tracker.run_start_tick_ts = nil
 		M.tracker.was_paused = true
 		M.tracker.last_auto_pause = nil
@@ -363,22 +420,27 @@ function BridgeCore.create(config)
 
 	local function resolve_upgrade_price(entity_db, template_name)
 		if not entity_db or type(entity_db.get_template) ~= "function" then
-			return nil, template_name
+			return nil, template_name, nil, nil
 		end
 		local ok, tpl = pcall(entity_db.get_template, entity_db, template_name)
 		if not ok or type(tpl) ~= "table" then
-			return nil, template_name
+			return nil, template_name, nil, nil
 		end
+		local resolved = tpl
+		local target_name = template_name
 		if tpl.build_name then
 			local ok2, built = pcall(entity_db.get_template, entity_db, tpl.build_name)
-			if ok2 and type(built) == "table" and type(built.tower) == "table" then
-				return finite_num(built.tower.price), tpl.build_name
+			if ok2 and type(built) == "table" then
+				resolved = built
+				target_name = tpl.build_name
 			end
 		end
-		if type(tpl.tower) == "table" then
-			return finite_num(tpl.tower.price), template_name
-		end
-		return nil, template_name
+		local price = (type(resolved.tower) == "table") and finite_num(resolved.tower.price) or nil
+		local target_range = (type(resolved.attacks) == "table" and not resolved.attacks.hide_range)
+			and finite_num(resolved.attacks.range) or nil
+		local target_rally_range = (type(resolved.barrack) == "table")
+			and finite_num(resolved.barrack.rally_range) or nil
+		return price, target_name, target_range, target_rally_range
 	end
 
 	local function is_tower_locked(store, template_name, target_name)
@@ -404,6 +466,135 @@ function BridgeCore.create(config)
 		return false
 	end
 
+	local function evaluate_tower_rally_state(e, menu_items)
+		local t = type(e.tower) == "table" and e.tower or {}
+		local is_holder = (e.tower_holder ~= nil)
+		local constructing = (t.type == "build_animation")
+		local has_barrack = (type(e.barrack) == "table")
+		local has_buy_soldier = false
+		if type(menu_items) == "table" then
+			for _, item in ipairs(menu_items) do
+				if type(item) == "table" and item.action == "tw_buy_soldier" then
+					has_buy_soldier = true
+					break
+				end
+			end
+		end
+
+		local registered_soldiers = 0
+		if has_barrack and type(e.barrack.soldiers) == "table" then
+			for _, s in pairs(e.barrack.soldiers) do
+				if type(s) == "table" then
+					registered_soldiers = registered_soldiers + 1
+				end
+			end
+		end
+
+		local req_power = SUMMON_POWER_REQUIREMENTS[t.type]
+		local req_power_level = 0
+		if req_power ~= nil and type(e.powers) == "table" and type(e.powers[req_power]) == "table" then
+			req_power_level = finite_num(e.powers[req_power].level) or 0
+		end
+
+		local can_rally = false
+		if (not is_holder) and (not constructing) and has_barrack then
+			if req_power ~= nil then
+				can_rally = (req_power_level > 0)
+			elseif has_buy_soldier then
+				can_rally = (registered_soldiers > 0)
+			else
+				local max_s = finite_num(e.barrack.max_soldiers)
+				can_rally = (max_s == nil or max_s > 0)
+			end
+		end
+		return can_rally, req_power_level, has_buy_soldier, registered_soldiers
+	end
+
+	local function serialize_barrack_soldiers(e, store, req_power_level, has_buy_soldier, registered_soldiers)
+		local b = e.barrack
+		if type(b) ~= "table" then
+			return nil
+		end
+		local ttype = type(e.tower) == "table" and e.tower.type or nil
+		local total = 0
+		if ttype == "druid" then
+			total = req_power_level
+		elseif SINGLE_SUMMON_TYPES[ttype] then
+			total = 1
+		elseif has_buy_soldier then
+			total = registered_soldiers
+		else
+			total = finite_num(b.max_soldiers) or registered_soldiers
+		end
+		if total <= 0 then
+			return nil
+		end
+
+		local alive = 0
+		local min_hp_ratio = nil
+		local min_respawn = nil
+		local now_ts = finite_num(store.tick_ts) or 0
+		local entities = type(store.entities) == "table" and store.entities or nil
+
+		if type(b.soldiers) == "table" then
+			for _, s in pairs(b.soldiers) do
+				if type(s) == "table" then
+					local in_world = (s.id == nil) or (entities == nil) or (entities[s.id] ~= nil)
+					local se = (s.id ~= nil and entities ~= nil and entities[s.id]) or s
+					local h = type(se.health) == "table" and se.health or nil
+					local is_dead = (not in_world) or (h ~= nil and h.dead == true)
+					if not is_dead then
+						alive = alive + 1
+						if h ~= nil then
+							local hp = finite_num(h.hp)
+							local hp_max = finite_num(h.hp_max)
+							if hp ~= nil and hp_max ~= nil and hp_max > 0 then
+								local ratio = math.max(0, math.min(1, hp / hp_max))
+								if min_hp_ratio == nil or ratio < min_hp_ratio then
+									min_hp_ratio = ratio
+								end
+							end
+						end
+					else
+						local rem = nil
+						if h ~= nil and h.dead == true then
+							local del_after = finite_num(h.delete_after)
+							if del_after == nil then
+								local dts = finite_num(h.death_ts)
+								local dlife = finite_num(h.dead_lifetime)
+								if dts ~= nil and dlife ~= nil then
+									del_after = dts + dlife
+								end
+							end
+							if del_after ~= nil then
+								rem = math.max(0, del_after - now_ts)
+							end
+						elseif not in_world then
+							rem = 0
+						end
+						if rem ~= nil and (min_respawn == nil or rem < min_respawn) then
+							min_respawn = rem
+						end
+					end
+				end
+			end
+		end
+
+		if alive < total and registered_soldiers < total and min_respawn == nil then
+			min_respawn = 0
+		end
+
+		local out = {
+			alive = alive,
+			total = total,
+			min_hp_ratio = (min_hp_ratio ~= nil and round2(min_hp_ratio)) or (alive == 0 and 0 or nil),
+		}
+		if alive < total and min_respawn ~= nil then
+			out.next_respawn_sec = round2(min_respawn)
+		end
+		return out
+	end
+
 	local function serialize_tower(e, store)
 		local tower_menus = safe_require("data.tower_menus_data")
 		local entity_db = safe_require("entity_db")
@@ -416,18 +607,18 @@ function BridgeCore.create(config)
 		local build_options = {}
 		local upgrade_options = {}
 		local power_options = {}
-		local can_rally = false
 
+		local menu_items = nil
 		if type(tower_menus) == "table" and t.type ~= nil and t.level ~= nil then
 			local by_type = tower_menus[t.type]
-			local menu_items = (type(by_type) == "table") and by_type[t.level] or nil
+			menu_items = (type(by_type) == "table") and by_type[t.level] or nil
 			if type(menu_items) == "table" then
 				for _, item in ipairs(menu_items) do
 					if type(item) == "table" then
 						local act = item.action
 						local arg = item.action_arg
 						if act == "tw_upgrade" and type(arg) == "string" then
-							local price, target_name = resolve_upgrade_price(entity_db, arg)
+							local price, target_name, target_range, target_rally_range = resolve_upgrade_price(entity_db, arg)
 							local is_locked = is_tower_locked(store, arg, target_name)
 							if not is_locked then
 								local opt = {
@@ -438,6 +629,12 @@ function BridgeCore.create(config)
 									affordable = (price ~= nil and gold >= price) or false,
 									place = item.place,
 								}
+								if target_range ~= nil then
+									opt.range = target_range
+								end
+								if target_rally_range ~= nil then
+									opt.rally_range = target_rally_range
+								end
 								if is_holder then
 									table.insert(build_options, opt)
 								else
@@ -475,14 +672,18 @@ function BridgeCore.create(config)
 									place = item.place,
 								})
 							end
-						elseif act == "tw_rally" then
-							can_rally = true
 						end
-						-- Other game-specific menu actions (tw_sell, tw_none, tw_point, tw_buy_soldier, tw_buy_attack)
-						-- are intentionally skipped here without raising errors.
+						-- Other game-specific menu actions (tw_sell, tw_rally, tw_none, tw_point, tw_buy_soldier, tw_buy_attack)
+						-- are handled via component/power inspection or safely skipped here.
 					end
 				end
 			end
+		end
+
+		local can_rally, req_power_level, has_buy_soldier, registered_soldiers = evaluate_tower_rally_state(e, menu_items)
+		local soldiers_summary = nil
+		if can_rally then
+			soldiers_summary = serialize_barrack_soldiers(e, store, req_power_level, has_buy_soldier, registered_soldiers)
 		end
 
 		local rally_pos = nil
@@ -506,6 +707,18 @@ function BridgeCore.create(config)
 			range_offset = { x = round2(t.range_offset.x) or 0, y = round2(t.range_offset.y) or 0 }
 		end
 
+		local spent = finite_num(t.spent) or 0
+		local can_be_sold = (t.can_be_sold == true)
+		local refund_gold = nil
+		if can_be_sold and (not is_holder) and (not constructing) then
+			if (finite_num(store.wave_group_number) or 0) == 0 then
+				refund_gold = spent
+			else
+				local rf = finite_num(t.refund_factor) or 0.6
+				refund_gold = math.floor(spent * rf + 0.5)
+			end
+		end
+
 		return {
 			id = e.id,
 			holder_id = t.holder_id,
@@ -517,9 +730,11 @@ function BridgeCore.create(config)
 			build_name = constructing and e.build_name or nil,
 			blocked = (holder_tbl ~= nil and holder_tbl.blocked == true) or false,
 			pos = type(e.pos) == "table" and { x = round2(e.pos.x), y = round2(e.pos.y) } or nil,
-			spent = finite_num(t.spent) or 0,
-			can_be_sold = (t.can_be_sold == true),
-			can_rally = can_rally or (type(e.barrack) == "table"),
+			spent = spent,
+			refund_gold = refund_gold,
+			can_be_sold = can_be_sold,
+			can_rally = can_rally,
+			soldiers = soldiers_summary,
 			attack_range = attack_range,
 			range_offset = range_offset,
 			rally_range = rally_range,
@@ -828,9 +1043,114 @@ function BridgeCore.create(config)
 		return to_goal, progress
 	end
 
+	local function compute_enemy_eta_sec(path_db, nav_path, eff_speed)
+		if eff_speed == nil or eff_speed <= 0 then
+			return nil
+		end
+		if type(path_db) ~= "table" or type(path_db.paths) ~= "table" or type(nav_path) ~= "table" then
+			return nil
+		end
+		local pi = nav_path.pi
+		local spi = nav_path.spi or 1
+		local ni = finite_num(nav_path.ni)
+		if pi == nil or ni == nil then
+			return nil
+		end
+		local subpaths = path_db.paths[pi]
+		local nodes = (type(subpaths) == "table") and (subpaths[spi] or subpaths[1]) or nil
+		if type(nodes) ~= "table" or #nodes < 2 then
+			return nil
+		end
+		local start_i = math.max(1, math.min(#nodes, math.floor(ni)))
+		local dist = 0
+		for i = start_i, #nodes - 1 do
+			local a, b = nodes[i], nodes[i + 1]
+			if type(a) == "table" and type(b) == "table" and a.x and a.y and b.x and b.y then
+				dist = dist + vec_dist(a.x, a.y, b.x, b.y)
+			end
+		end
+		return round2(dist / eff_speed)
+	end
+
+	local function is_enemy_blocked(e, entities)
+		if type(e.enemy) ~= "table" or type(e.enemy.blockers) ~= "table" then
+			return false
+		end
+		for _, bid in ipairs(e.enemy.blockers) do
+			if bid ~= nil then
+				if type(entities) == "table" then
+					local b = entities[bid]
+					if type(b) == "table" and not (type(b.health) == "table" and b.health.dead == true) then
+						return true
+					end
+				else
+					return true
+				end
+			end
+		end
+		return false
+	end
+
+	local function collect_enemy_immunities(e)
+		local tags = {}
+		local seen = {}
+		local function add_tag(tag)
+			if not seen[tag] then
+				seen[tag] = true
+				table.insert(tags, tag)
+			end
+		end
+
+		local imm = (type(e.health) == "table" and type(e.health.immune_to) == "number") and e.health.immune_to or 0
+		if imm ~= 0 then
+			for _, spec in ipairs(DAMAGE_IMMUNITY_SPECS) do
+				local mask = finite_num(rawget(_G, spec.global)) or spec.fallback
+				if bit.band(imm, mask) ~= 0 then
+					add_tag(spec.tag)
+				end
+			end
+		end
+
+		local bans = (type(e.vis) == "table" and type(e.vis.bans) == "number") and e.vis.bans or 0
+		if bans ~= 0 then
+			for _, spec in ipairs(VIS_BAN_IMMUNITY_SPECS) do
+				local mask = finite_num(rawget(_G, spec.global)) or spec.fallback
+				if bit.band(bans, mask) ~= 0 then
+					add_tag(spec.tag)
+				end
+			end
+		end
+
+		if #tags > 0 then
+			return tags
+		end
+		return nil
+	end
+
+	local function collect_slow_factors(store)
+		local by_target = {}
+		if type(store.entities) ~= "table" then
+			return by_target
+		end
+		for _, m in pairs(store.entities) do
+			if type(m) == "table" and type(m.modifier) == "table" and m.modifier.target_id ~= nil and type(m.slow) == "table" then
+				local f = finite_num(m.slow.factor)
+				if f ~= nil and f > 0 then
+					local tid = m.modifier.target_id
+					by_target[tid] = (by_target[tid] or 1.0) * f
+				end
+			end
+		end
+		return by_target
+	end
+
 	local function collect_enemies(store)
 		local path_db = safe_require("path_db")
-		local f_flying = rawget(_G, "F_FLYING")
+		local f_flying = finite_num(rawget(_G, "F_FLYING")) or 128
+		local f_boss = finite_num(rawget(_G, "F_BOSS")) or 32
+		local f_miniboss = finite_num(rawget(_G, "F_MINIBOSS")) or 64
+		local f_ranged = finite_num(rawget(_G, "F_RANGED")) or 2
+		local slow_by_target = collect_slow_factors(store)
 		local enemies = {}
 
 		if type(store.entities) ~= "table" then
@@ -842,11 +1162,26 @@ function BridgeCore.create(config)
 				local dead = (type(e.health) == "table" and e.health.dead == true)
 				if not dead then
 					local to_goal, progress = compute_enemy_progress(path_db, e.nav_path)
-					local flying = false
-					if f_flying and type(e.vis) == "table" and type(e.vis.flags) == "number" then
-						flying = (bit.band(e.vis.flags, f_flying) ~= 0)
+					local vis_flags = (type(e.vis) == "table" and type(e.vis.flags) == "number") and e.vis.flags or 0
+					local vis_bans = (type(e.vis) == "table" and type(e.vis.bans) == "number") and e.vis.bans or 0
+					local flying = (bit.band(vis_flags, f_flying) ~= 0)
+					local is_boss = (bit.band(vis_flags, f_boss) ~= 0)
+					local is_miniboss = (bit.band(vis_flags, f_miniboss) ~= 0)
+					local ranged = (type(e.ranged) == "table" and type(e.ranged.attacks) == "table" and #e.ranged.attacks > 0)
+					local stealth = (bit.band(vis_bans, f_ranged) ~= 0)
+
+					local blocked = is_enemy_blocked(e, store.entities)
+					local stunned = (type(e.unit) == "table" and e.unit.is_stunned == true) or false
+					-- Verified in all/scripts.lua P#122: mod_slow already multiplies e.motion.max_speed directly.
+					-- Never multiply max_speed by slow_factor again (prevents double-slow bug).
+					local raw_speed = type(e.motion) == "table" and finite_num(e.motion.max_speed) or nil
+					local eff_speed = (blocked or stunned) and 0 or raw_speed
+					local slow_f = (e.id ~= nil) and slow_by_target[e.id] or nil
+					if slow_f ~= nil and slow_f >= 0.999 then
+						slow_f = nil
 					end
-					table.insert(enemies, {
+
+					local entry = {
 						id = e.id,
 						template_name = e.template_name,
 						pos = type(e.pos) == "table" and { x = round2(e.pos.x), y = round2(e.pos.y) } or nil,
@@ -856,13 +1191,40 @@ function BridgeCore.create(config)
 						magic_armor = type(e.health) == "table" and round2(e.health.magic_armor) or 0,
 						lives_cost = (type(e.enemy) == "table" and finite_num(e.enemy.lives_cost)) or 1,
 						flying = flying,
-						speed = type(e.motion) == "table" and round2(e.motion.max_speed) or nil,
+						speed = raw_speed ~= nil and round2(raw_speed) or nil,
+						effective_speed = eff_speed ~= nil and round2(eff_speed) or nil,
 						path_index = type(e.nav_path) == "table" and e.nav_path.pi or nil,
 						subpath_index = type(e.nav_path) == "table" and e.nav_path.spi or nil,
 						node_index = type(e.nav_path) == "table" and e.nav_path.ni or nil,
 						nodes_to_goal = to_goal,
 						progress = progress,
-					})
+					}
+					if blocked then
+						entry.blocked = true
+					end
+					if stunned then
+						entry.stunned = true
+					end
+					if slow_f ~= nil then
+						entry.slow_factor = round2(slow_f)
+					end
+					if is_boss then
+						entry.is_boss = true
+					end
+					if is_miniboss then
+						entry.is_miniboss = true
+					end
+					if ranged then
+						entry.ranged = true
+					end
+					if stealth then
+						entry.stealth = true
+					end
+					local imm_tags = collect_enemy_immunities(e)
+					if imm_tags then
+						entry.immune_to = imm_tags
+					end
+					table.insert(enemies, entry)
 				end
 			end
 		end
@@ -876,6 +1238,178 @@ function BridgeCore.create(config)
 			return (tonumber(a.id) or 0) < (tonumber(b.id) or 0)
 		end)
 		return enemies
+	end
+
+	-- Human-fair skull-flag preview for ONLY the immediate ready next wave (never leaks future waves).
+	-- Verified against all/systems.lua P#8, all/gui_utils.lua P#8, all/utils.lua P#77, game_settings.lua.
+	local function collect_next_wave_preview(store)
+		if store.waves_finished == true then
+			return nil
+		end
+		local grp = store.next_wave_group_ready
+		if grp == nil or grp == false then
+			return nil
+		end
+
+		local cur_wave = finite_num(store.wave_group_number) or 0
+		if type(grp) ~= "table" then
+			return {
+				ready = true,
+				wave_number = cur_wave + 1,
+				paths = {},
+				has_flying = false,
+				countdown_sec = nil,
+				early_call_gold = 0,
+				enemies = {},
+			}
+		end
+
+		local wave_num = finite_num(grp.group_idx) or (cur_wave + 1)
+		local path_db = safe_require("path_db")
+		local entity_db = safe_require("entity_db")
+		local f_flying = finite_num(rawget(_G, "F_FLYING")) or 128
+
+		local path_set = {}
+		local paths_list = {}
+		local has_flying = false
+		local creep_counts = {}
+
+		if type(grp.waves) == "table" then
+			for _, w in pairs(grp.waves) do
+				if type(w) == "table" then
+					local pi = finite_num(w.path_index)
+					local path_active = true
+					if pi ~= nil and type(path_db) == "table" and type(path_db.is_path_active) == "function" then
+						local ok_a, v = pcall(path_db.is_path_active, path_db, pi)
+						if ok_a then
+							path_active = (v == true)
+						end
+					end
+					if path_active then
+						if pi ~= nil and not path_set[pi] then
+							path_set[pi] = true
+							table.insert(paths_list, pi)
+						end
+						if w.some_flying == true then
+							has_flying = true
+						end
+						if type(w.spawns) == "table" then
+							for _, sp in pairs(w.spawns) do
+								if type(sp) == "table" and type(sp.creep) == "string" then
+									local max_n = finite_num(sp.max) or 0
+									local max_same = finite_num(sp.max_same) or 0
+									if type(sp.creep_aux) == "string" and max_same > 0 and max_n > 0 then
+										local ce = nil
+										local cc = 0
+										for _ = 1, max_n do
+											if not ce then
+												ce = sp.creep
+											elseif cc >= max_same then
+												creep_counts[ce] = (creep_counts[ce] or 0) + cc
+												ce = (ce == sp.creep) and sp.creep_aux or sp.creep
+												cc = 0
+											end
+											cc = cc + 1
+										end
+										if ce and cc > 0 then
+											creep_counts[ce] = (creep_counts[ce] or 0) + cc
+										end
+									elseif max_n > 0 then
+										creep_counts[sp.creep] = (creep_counts[sp.creep] or 0) + max_n
+									end
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+
+		table.sort(paths_list)
+
+		-- Mask enemy template names unless already seen in the active save's encyclopedia (store.seen).
+		local has_save_seen = (type(store.seen) == "table")
+		local is_iron = (store.level_mode == (finite_num(rawget(_G, "GAME_MODE_IRON")) or 3))
+		local named_enemies = {}
+		local unseen_count = 0
+
+		for creep, cnt in pairs(creep_counts) do
+			if cnt > 0 then
+				if (not has_flying) and entity_db and type(entity_db.get_template) == "function" then
+					local ok_t, ct = pcall(entity_db.get_template, entity_db, creep)
+					if ok_t and type(ct) == "table" and type(ct.vis) == "table" and type(ct.vis.flags) == "number" then
+						if bit.band(ct.vis.flags, f_flying) ~= 0 then
+							has_flying = true
+						end
+					end
+				end
+				local seen = false
+				if has_save_seen then
+					seen = (store.seen[creep] == true)
+				else
+					seen = (M.tracker.seen_enemy_types[creep] == true)
+				end
+				if seen then
+					local item = { template = creep }
+					if not is_iron then
+						item.count = cnt
+					end
+					table.insert(named_enemies, item)
+				else
+					unseen_count = unseen_count + cnt
+				end
+			end
+		end
+
+		table.sort(named_enemies, function(a, b)
+			return a.template < b.template
+		end)
+		if unseen_count > 0 then
+			local unk = { template = "?" }
+			if not is_iron then
+				unk.count = unseen_count
+			end
+			table.insert(named_enemies, unk)
+		end
+
+		-- Exact countdown and early-call gold bounty matching all/systems.lua P#8 L450-496
+		local countdown_sec = nil
+		local early_call_gold = 0
+		if wave_num > 1 and cur_wave > 0 then
+			local fps = finite_num(rawget(_G, "FPS")) or 30
+			local interval_ticks = finite_num(grp.interval)
+			if interval_ticks ~= nil then
+				local interval_sec = interval_ticks / fps
+				local elapsed = (finite_num(store.tick_ts) or 0) - (finite_num(store.last_wave_ts) or 0)
+				local rem = math.max(0, interval_sec - elapsed)
+				countdown_sec = round2(rem)
+				local rem_round = math.floor(rem + 0.5)
+				local gs = safe_require("game_settings")
+				local rate = (type(gs) == "table" and finite_num(gs.early_wave_reward_per_second)) or 1
+				local factor = 1
+				local endless_mode = finite_num(rawget(_G, "GAME_MODE_ENDLESS")) or 4
+				if store.level_mode == endless_mode then
+					local wave_db = safe_require("wave_db")
+					if type(wave_db) == "table" and type(wave_db.get_endless_early_wave_reward_factor) == "function" then
+						local ok_f, fval = pcall(wave_db.get_endless_early_wave_reward_factor, wave_db)
+						if ok_f and finite_num(fval) then
+							factor = fval
+						end
+					end
+				end
+				early_call_gold = math.ceil(rem_round * rate * factor)
+			end
+		end
+
+		return {
+			ready = true,
+			wave_number = wave_num,
+			paths = paths_list,
+			has_flying = has_flying,
+			countdown_sec = countdown_sec,
+			early_call_gold = early_call_gold,
+			enemies = named_enemies,
+		}
 	end
 
 	local function collect_paths()
@@ -1000,7 +1534,7 @@ function BridgeCore.create(config)
 				if f_flying and type(e) == "table" and type(e.vis) == "table" and type(e.vis.flags) == "number" then
 					flying = (bit.band(e.vis.flags, f_flying) ~= 0)
 				end
-				push_event("enemy_leaked", {
+				local leak_payload = {
 					enemy_id = type(e) == "table" and e.id or nil,
 					template_name = type(e) == "table" and e.template_name or "unknown",
 					path_index = (type(e) == "table" and type(e.nav_path) == "table") and e.nav_path.pi or nil,
@@ -1012,7 +1546,15 @@ function BridgeCore.create(config)
 					flying = flying,
 					idle_gold = finite_num(store.player_gold) or 0,
 					ready_abilities = list_usable_ability_ids(g),
-				}, g)
+				}
+				push_event("enemy_leaked", leak_payload, g)
+				local prev_ll = M.tracker.life_lost_pending
+				M.tracker.life_lost_pending = {
+					lives_lost = (prev_ll and prev_ll.lives_lost or 0) + cost,
+					lives_after = lives_after,
+					template_name = leak_payload.template_name,
+					path_index = leak_payload.path_index,
+				}
 			end)
 		end)
 
@@ -1051,6 +1593,25 @@ function BridgeCore.create(config)
 		M.signals_registered = true
 	end
 
+	local function snapshot_active_paths()
+		local path_db = safe_require("path_db")
+		if type(path_db) ~= "table" or type(path_db.paths) ~= "table" then
+			return nil
+		end
+		local snap = {}
+		for pi = 1, #path_db.paths do
+			local active = true
+			if type(path_db.is_path_active) == "function" then
+				local ok, v = pcall(path_db.is_path_active, path_db, pi)
+				if ok then
+					active = (v == true)
+				end
+			end
+			snap[pi] = active
+		end
+		return snap
+	end
+
 	local function sync_battle_tracker(g)
 		if not g then
 			if M.tracker.battle_key ~= nil then
@@ -1063,8 +1624,11 @@ function BridgeCore.create(config)
 		if M.tracker.battle_key ~= key then
 			M.reset_tracker("battle_changed")
 			M.tracker.battle_key = key
-			M.tracker.last_wave_number = finite_num(store.wave_group_number) or 0
+			local cur_wave = finite_num(store.wave_group_number) or 0
+			M.tracker.last_wave_number = cur_wave
 			M.tracker.last_lives = finite_num(store.lives)
+			M.tracker.last_wave_ready_idx = math.max(1, cur_wave)
+			M.tracker.active_paths = snapshot_active_paths()
 			M.tracker.run_start_tick_ts = finite_num(store.tick_ts) or 0
 			M.tracker.was_paused = (store.paused == true)
 			push_event("battle_start", {
@@ -1090,9 +1654,11 @@ function BridgeCore.create(config)
 		end
 	end
 
-	-- Polls telemetry events (lives delta fallback, wave transitions, hero death/revive) and evaluates all 7 auto-pause triggers.
+	-- Polls telemetry events (lives delta fallback, wave transitions, path activation, build completion,
+	-- hero death/revive, next-wave readiness) and evaluates all auto-pause triggers.
 	local function poll_events_and_auto_pause(g)
 		if not is_in_active_battle(g) then
+			M.tracker.life_lost_pending = nil
 			return
 		end
 		local store = g.store
@@ -1115,17 +1681,102 @@ function BridgeCore.create(config)
 					idle_gold = finite_num(store.player_gold) or 0,
 					ready_abilities = list_usable_ability_ids(g),
 				}, g)
+				local prev_ll = M.tracker.life_lost_pending
+				M.tracker.life_lost_pending = {
+					lives_lost = (prev_ll and prev_ll.lives_lost or 0) + delta,
+					lives_after = cur_lives,
+					template_name = (prev_ll and prev_ll.template_name) or "unknown_lives_drop",
+					path_index = prev_ll and prev_ll.path_index or nil,
+				}
 			end
 			M.tracker.last_lives = cur_lives
 		end
+		local life_lost_hit = M.tracker.life_lost_pending
+		M.tracker.life_lost_pending = nil
 
-		-- Track wave transitions & hero death/revive events even if auto_pause is disabled
+		-- Track wave transitions even if auto_pause is disabled
 		local wave_just_started = nil
 		local cur_wave = finite_num(store.wave_group_number) or 0
 		if cur_wave > (M.tracker.last_wave_number or 0) then
 			M.tracker.last_wave_number = cur_wave
 			wave_just_started = cur_wave
 			push_event("wave_start", { wave = cur_wave, gold = finite_num(store.player_gold) or 0 }, g)
+		end
+
+		-- Track dynamic path activation mid-battle (all/path_db.lua activate_path emits no signal)
+		local path_activated_hit = nil
+		local path_db = safe_require("path_db")
+		if type(path_db) == "table" and type(path_db.paths) == "table" then
+			if M.tracker.active_paths == nil then
+				M.tracker.active_paths = snapshot_active_paths()
+			else
+				for pi = 1, #path_db.paths do
+					local now_active = true
+					if type(path_db.is_path_active) == "function" then
+						local ok_a, v = pcall(path_db.is_path_active, path_db, pi)
+						if ok_a then
+							now_active = (v == true)
+						end
+					end
+					local prev_active = M.tracker.active_paths[pi]
+					if prev_active == false and now_active == true then
+						M.tracker.active_paths[pi] = true
+						local detail = { path_index = pi, recompute_topology = true }
+						push_event("path_activated", detail, g)
+						if not path_activated_hit then
+							path_activated_hit = detail
+						end
+					elseif prev_active == nil or prev_active ~= now_active then
+						M.tracker.active_paths[pi] = now_active
+					end
+				end
+			end
+		end
+
+		-- Track next_wave_ready edge transition (once per wave_idx > 1; never misfires on Wave 0)
+		local next_wave_ready_hit = nil
+		if store.waves_finished ~= true and store.next_wave_group_ready ~= nil and store.next_wave_group_ready ~= false then
+			local rw = store.next_wave_group_ready
+			local ready_idx = (type(rw) == "table" and finite_num(rw.group_idx)) or (cur_wave + 1)
+			if ready_idx > 1 and ready_idx > (M.tracker.last_wave_ready_idx or 1) then
+				M.tracker.last_wave_ready_idx = ready_idx
+				local preview = collect_next_wave_preview(store)
+				local detail = {
+					wave_number = ready_idx,
+					paths = preview and preview.paths or {},
+					early_call_gold = preview and preview.early_call_gold or 0,
+				}
+				push_event("next_wave_ready", detail, g)
+				next_wave_ready_hit = detail
+			end
+		end
+
+		-- Track build_animation -> completed tower transition (edge-triggered)
+		local build_complete_hit = nil
+		if type(store.entities) == "table" then
+			for _, e in pairs(store.entities) do
+				if type(e) == "table" and type(e.tower) == "table" and e.tower.holder_id ~= nil then
+					local hk = tostring(e.tower.holder_id)
+					if e.tower.type == "build_animation" then
+						M.tracker.constructing_holders[hk] = e.build_name or true
+					elseif M.tracker.constructing_holders[hk] ~= nil then
+						M.tracker.constructing_holders[hk] = nil
+						if e.tower_holder == nil then
+							local detail = {
+								holder_id = e.tower.holder_id,
+								tower_id = e.id,
+								template_name = e.template_name,
+								type = e.tower.type,
+								level = finite_num(e.tower.level),
+							}
+							push_event("build_complete", detail, g)
+							if not build_complete_hit then
+								build_complete_hit = detail
+							end
+						end
+					end
+				end
+			end
 		end
 
 		local hero_just_died = nil
@@ -1213,28 +1864,46 @@ function BridgeCore.create(config)
 		local trigger_reason = nil
 		local trigger_detail = nil
 
-		-- 1. wave_start
-		if wave_just_started ~= nil and M.auto_pause.wave_start then
+		-- 1. life_lost (highest urgency: stop on first life lost)
+		if life_lost_hit ~= nil and M.auto_pause.life_lost then
+			trigger_reason = "life_lost"
+			trigger_detail = life_lost_hit
+		end
+
+		-- 2. wave_start
+		if not trigger_reason and wave_just_started ~= nil and M.auto_pause.wave_start then
 			trigger_reason = "wave_start"
 			trigger_detail = { wave = wave_just_started }
 		end
 
-		-- 2. hero_died
+		-- 3. path_activated
+		if not trigger_reason and path_activated_hit ~= nil and M.auto_pause.path_activated then
+			trigger_reason = "path_activated"
+			trigger_detail = path_activated_hit
+		end
+
+		-- 4. hero_died
 		if not trigger_reason and hero_just_died ~= nil and M.auto_pause.hero_died then
 			trigger_reason = "hero_died"
 			trigger_detail = hero_just_died
 		end
 
-		-- 3. hero_low_hp
+		-- 5. hero_low_hp
 		if not trigger_reason and hero_low_hp_hit ~= nil then
 			trigger_reason = "hero_low_hp"
 			trigger_detail = hero_low_hp_hit
 		end
 
-		-- 4 & 5. new_enemy_type & leak_danger
+		-- 6 & 7. new_enemy_type & two-tier leak_danger (warning + critical, optional ETA)
 		if not trigger_reason and (M.auto_pause.new_enemy_type or M.auto_pause.leak_danger) and type(store.entities) == "table" then
-			local path_db = safe_require("path_db")
-			local danger_nodes = finite_num(M.auto_pause.leak_danger_nodes) or 12
+			local warn_nodes = finite_num(M.auto_pause.leak_danger_nodes) or 30
+			local crit_nodes = finite_num(M.auto_pause.leak_critical_nodes) or 10
+			if crit_nodes > warn_nodes then
+				crit_nodes = warn_nodes
+			end
+			local crit_eta = finite_num(M.auto_pause.leak_critical_eta) or 0
+			local best_leak = nil
+
 			for _, e in pairs(store.entities) do
 				if type(e) == "table" and e.enemy ~= nil then
 					local dead = (type(e.health) == "table" and e.health.dead == true)
@@ -1250,31 +1919,78 @@ function BridgeCore.create(config)
 							M.tracker.seen_enemy_types[tname] = true
 						end
 
-						if not trigger_reason and M.auto_pause.leak_danger and e.id ~= nil and not M.tracker.leak_alerted_ids[e.id] then
+						if M.auto_pause.leak_danger and e.id ~= nil then
 							local to_goal = compute_enemy_progress(path_db, e.nav_path)
-							if to_goal ~= nil and to_goal <= danger_nodes then
-								M.tracker.leak_alerted_ids[e.id] = true
-								trigger_reason = "leak_danger"
-								trigger_detail = {
-									enemy_id = e.id,
-									template_name = tname,
-									nodes_to_goal = to_goal,
-								}
+							local prev_tier = M.tracker.leak_alert_tier[e.id] or 0
+							-- Re-arm if enemy was teleported well behind the warning threshold
+							if to_goal ~= nil and to_goal > (warn_nodes + 5) and prev_tier > 0 then
+								M.tracker.leak_alert_tier[e.id] = nil
+								prev_tier = 0
+							end
+							local eta_sec = nil
+							if crit_eta > 0 then
+								local blocked = is_enemy_blocked(e, store.entities)
+								local stunned = (type(e.unit) == "table" and e.unit.is_stunned == true)
+								local eff_spd = (blocked or stunned) and 0 or (type(e.motion) == "table" and finite_num(e.motion.max_speed) or nil)
+								eta_sec = compute_enemy_eta_sec(path_db, e.nav_path, eff_spd)
+							end
+							local is_crit = (to_goal ~= nil and to_goal <= crit_nodes) or (crit_eta > 0 and eta_sec ~= nil and eta_sec <= crit_eta)
+							local is_warn = (to_goal ~= nil and to_goal <= warn_nodes)
+							local cur_tier = is_crit and 2 or (is_warn and 1 or 0)
+							if cur_tier > prev_tier then
+								if (not best_leak)
+									or (cur_tier > best_leak.tier)
+									or (cur_tier == best_leak.tier and (to_goal or 1e9) < (best_leak.to_goal or 1e9))
+								then
+									best_leak = {
+										enemy_id = e.id,
+										template_name = tname,
+										to_goal = to_goal,
+										tier = cur_tier,
+										eta_sec = eta_sec,
+									}
+								end
 							end
 						end
 					end
 				end
 			end
+
+			if not trigger_reason and best_leak ~= nil then
+				M.tracker.leak_alert_tier[best_leak.enemy_id] = best_leak.tier
+				trigger_reason = "leak_danger"
+				trigger_detail = {
+					enemy_id = best_leak.enemy_id,
+					template_name = best_leak.template_name,
+					nodes_to_goal = best_leak.to_goal,
+					tier = (best_leak.tier == 2) and "critical" or "warning",
+				}
+				if best_leak.eta_sec ~= nil then
+					trigger_detail.eta_sec = best_leak.eta_sec
+				end
+			end
 		end
 
-		-- 6. gold_threshold (armed latch prevents infinite re-pause until gold drops below threshold or reconfigured)
+		-- 8. next_wave_ready (edge-triggered once per wave > 1)
+		if not trigger_reason and next_wave_ready_hit ~= nil and M.auto_pause.next_wave_ready then
+			trigger_reason = "next_wave_ready"
+			trigger_detail = next_wave_ready_hit
+		end
+
+		-- 9. build_complete (edge-triggered when build_animation finishes)
+		if not trigger_reason and build_complete_hit ~= nil and M.auto_pause.build_complete then
+			trigger_reason = "build_complete"
+			trigger_detail = build_complete_hit
+		end
+
+		-- 10. gold_threshold (armed latch prevents infinite re-pause until gold drops below threshold or reconfigured)
 		if not trigger_reason and gold_thresh > 0 and M.tracker.gold_threshold_armed and cur_gold >= gold_thresh then
 			M.tracker.gold_threshold_armed = false
 			trigger_reason = "gold_threshold"
 			trigger_detail = { gold = cur_gold, threshold = gold_thresh }
 		end
 
-		-- 7. max_run_seconds (simulation clock tick_ts)
+		-- 11. max_run_seconds (simulation clock tick_ts)
 		local max_run = finite_num(M.auto_pause.max_run_seconds) or 0
 		if not trigger_reason and max_run > 0 then
 			local elapsed = now_tick_ts - (M.tracker.run_start_tick_ts or now_tick_ts)
@@ -1309,10 +2025,16 @@ function BridgeCore.create(config)
 			new_enemy_type = M.auto_pause.new_enemy_type,
 			leak_danger = M.auto_pause.leak_danger,
 			leak_danger_nodes = M.auto_pause.leak_danger_nodes,
+			leak_critical_nodes = M.auto_pause.leak_critical_nodes,
+			leak_critical_eta = M.auto_pause.leak_critical_eta,
 			max_run_seconds = M.auto_pause.max_run_seconds,
 			gold_threshold = M.auto_pause.gold_threshold,
 			hero_low_hp = M.auto_pause.hero_low_hp,
 			hero_died = M.auto_pause.hero_died,
+			life_lost = M.auto_pause.life_lost,
+			next_wave_ready = M.auto_pause.next_wave_ready,
+			path_activated = M.auto_pause.path_activated,
+			build_complete = M.auto_pause.build_complete,
 		}
 	end
 
@@ -1366,6 +2088,7 @@ function BridgeCore.create(config)
 				wave_group_total = finite_num(store.wave_group_total) or 0,
 				waves_finished = (store.waves_finished == true),
 				next_wave_group_ready = (store.next_wave_group_ready ~= nil and store.next_wave_group_ready ~= false),
+				next_wave = collect_next_wave_preview(store),
 				lives = finite_num(store.lives) or 0,
 				gold = finite_num(store.player_gold) or 0,
 				score = finite_num(store.player_score) or 0,
@@ -1455,7 +2178,17 @@ function BridgeCore.create(config)
 		if type(params) ~= "table" then
 			return err_resp("INVALID_PARAMS", "Params must be a JSON object")
 		end
-		local bool_fields = { "enabled", "wave_start", "new_enemy_type", "leak_danger", "hero_died" }
+		local bool_fields = {
+			"enabled",
+			"wave_start",
+			"new_enemy_type",
+			"leak_danger",
+			"hero_died",
+			"life_lost",
+			"next_wave_ready",
+			"path_activated",
+			"build_complete",
+		}
 		for _, k in ipairs(bool_fields) do
 			if params[k] ~= nil then
 				if type(params[k]) ~= "boolean" then
@@ -1470,6 +2203,20 @@ function BridgeCore.create(config)
 				return err_resp("INVALID_PARAMS", "Field 'leak_danger_nodes' must be a non-negative number")
 			end
 			M.auto_pause.leak_danger_nodes = v
+		end
+		if params.leak_critical_nodes ~= nil then
+			local v = finite_num(params.leak_critical_nodes)
+			if not v or v < 0 then
+				return err_resp("INVALID_PARAMS", "Field 'leak_critical_nodes' must be a non-negative number")
+			end
+			M.auto_pause.leak_critical_nodes = v
+		end
+		if params.leak_critical_eta ~= nil then
+			local v = finite_num(params.leak_critical_eta)
+			if not v or v < 0 then
+				return err_resp("INVALID_PARAMS", "Field 'leak_critical_eta' must be a non-negative number")
+			end
+			M.auto_pause.leak_critical_eta = v
 		end
 		if params.max_run_seconds ~= nil then
 			local v = finite_num(params.max_run_seconds)
@@ -1606,6 +2353,9 @@ function BridgeCore.create(config)
 			return store.entities[old_id] == nil
 		end)
 		local new_e = find_replacement_tower(store, holder_id, old_x, old_y)
+		if new_e and type(new_e.tower) == "table" and new_e.tower.type == "build_animation" and holder_id ~= nil then
+			M.tracker.constructing_holders[tostring(holder_id)] = new_e.build_name or true
+		end
 		local gold_after = finite_num(store.player_gold) or 0
 
 		return {
@@ -1741,6 +2491,9 @@ function BridgeCore.create(config)
 			return store.entities[old_id] == nil
 		end)
 		local new_e = find_replacement_tower(store, holder_id, old_x, old_y)
+		if new_e and type(new_e.tower) == "table" and new_e.tower.type == "build_animation" and holder_id ~= nil then
+			M.tracker.constructing_holders[tostring(holder_id)] = new_e.build_name or true
+		end
 		local gold_after = finite_num(store.player_gold) or 0
 
 		return {
@@ -1868,6 +2621,9 @@ function BridgeCore.create(config)
 			return store.entities[old_id] == nil
 		end)
 		local new_e = find_replacement_tower(store, holder_id, old_x, old_y)
+		if new_e and type(new_e.tower) == "table" and new_e.tower.type == "build_animation" and holder_id ~= nil then
+			M.tracker.constructing_holders[tostring(holder_id)] = new_e.build_name or true
+		end
 		local gold_after = finite_num(store.player_gold) or 0
 
 		return {
@@ -1906,6 +2662,11 @@ function BridgeCore.create(config)
 		end
 		if type(e.barrack) ~= "table" then
 			return err_resp("NOT_A_BARRACK", "Target tower does not support rally points")
+		end
+		local menu_items = get_tower_menu_items(e)
+		local can_rally = evaluate_tower_rally_state(e, menu_items)
+		if not can_rally then
+			return err_resp("RALLY_UNAVAILABLE", "Tower has no active summonable soldiers to rally yet")
 		end
 
 		local ox = (type(e.tower.range_offset) == "table" and finite_num(e.tower.range_offset.x)) or 0

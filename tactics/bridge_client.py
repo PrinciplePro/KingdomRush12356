@@ -187,10 +187,16 @@ class KRBridgeClient:
         new_enemy_type: bool | None = None,
         leak_danger: bool | None = None,
         leak_danger_nodes: float | None = None,
+        leak_critical_nodes: float | None = None,
+        leak_critical_eta: float | None = None,
         max_run_seconds: float | None = None,
         gold_threshold: float | None = None,
         hero_low_hp: float | None = None,
         hero_died: bool | None = None,
+        life_lost: bool | None = None,
+        next_wave_ready: bool | None = None,
+        path_activated: bool | None = None,
+        build_complete: bool | None = None,
         clear_last: bool = False,
     ) -> dict[str, Any]:
         params: dict[str, Any] = {}
@@ -204,6 +210,10 @@ class KRBridgeClient:
             params["leak_danger"] = bool(leak_danger)
         if leak_danger_nodes is not None:
             params["leak_danger_nodes"] = float(leak_danger_nodes)
+        if leak_critical_nodes is not None:
+            params["leak_critical_nodes"] = float(leak_critical_nodes)
+        if leak_critical_eta is not None:
+            params["leak_critical_eta"] = float(leak_critical_eta)
         if max_run_seconds is not None:
             params["max_run_seconds"] = float(max_run_seconds)
         if gold_threshold is not None:
@@ -212,6 +222,14 @@ class KRBridgeClient:
             params["hero_low_hp"] = float(hero_low_hp)
         if hero_died is not None:
             params["hero_died"] = bool(hero_died)
+        if life_lost is not None:
+            params["life_lost"] = bool(life_lost)
+        if next_wave_ready is not None:
+            params["next_wave_ready"] = bool(next_wave_ready)
+        if path_activated is not None:
+            params["path_activated"] = bool(path_activated)
+        if build_complete is not None:
+            params["build_complete"] = bool(build_complete)
         if clear_last:
             params["clear_last"] = True
         return self.request("configure_auto_pause", params)
