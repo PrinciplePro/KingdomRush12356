@@ -116,7 +116,8 @@ def create_server(
     @mcp.tool(
         name="act",
         description=(
-            "Execute 1 or more native gameplay write orders sequentially (Fail-Fast on first error). "
+            "Slot 3 only. Execute 1 or more native gameplay write orders sequentially (Fail-Fast on first error). "
+            "If a purchase returns settled=false it is pending. Observe settlement before reordering. "
             "Allowed cmds: build_tower, upgrade_tower, buy_tower_power, sell_tower, set_rally_point, "
             "move_hero (supports x,y or near_tower='T#' + optional hero_id), cast_ability, click_entity (entity_id or holder_id/tower_id unblock shortcut, clicks=1..10), "
             "buy_tower_soldier, buy_tower_attack, point_tower, send_next_wave, dismiss_notification, "
@@ -144,7 +145,7 @@ def create_server(
     @mcp.tool(
         name="execute",
         description=(
-            "Configure auto-pause triggers (pause_on supports wave_start, new_enemy_type, leak_danger, hero_died, "
+            "Slot 3 only. Configure auto-pause triggers (pause_on supports wave_start, new_enemy_type, leak_danger, hero_died, "
             "hero_ready, hero_level_up, life_lost, tower_blocked, tower_destroyed, next_wave_ready, path_activated, "
             "build_complete; default includes hero_ready; leak_danger "
             "supports two-tier warning/critical thresholds via leak_danger_nodes / leak_critical_nodes / leak_critical_eta), "

@@ -11,7 +11,7 @@ from tactics.blackbox import BlackboxRecorder
 from tactics.bridge_client import (
     BridgeCommandError,
     BridgeConnectionError,
-    BridgeError,
+    BridgeProtocolError,
     DEFAULT_HOST,
     DEFAULT_PORT,
     KRBridgeClient,
@@ -151,13 +151,23 @@ class TacticalSession:
         self._client.close()
 
     def _call_bridge(self, fn_name: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
-        """Invoke a KRBridgeClient method with a single transparent reconnect attempt on connection drop."""
+        """Retry reads only. A lost reply can mean a purchase already went through."""
         fn = getattr(self._client, fn_name)
         try:
             return fn(*args, **kwargs)
         except BridgeConnectionError:
             self._client.close()
+            if fn_name not in {"get_state", "get_events", "ping"}:
+                raise
             return fn(*args, **kwargs)
+
+    @staticmethod
+    def _require_slot3(state: dict[str, Any]) -> None:
+        slot = state.get("active_slot_idx")
+        if slot == 3:
+            return
+        code = "NO_ACTIVE_SLOT" if slot is None else "SLOT_1_PROTECTED" if slot == 1 else "SLOT_3_REQUIRED"
+        raise BridgeCommandError(code, f"Write blocked on slot {slot!r}. Select disposable Slot 3 first.")
 
     def _extract_battle_key(self, state: dict[str, Any]) -> tuple[Any, ...] | None:
         battle = state.get("battle")
@@ -168,10 +178,12 @@ class TacticalSession:
             battle.get("level_idx"),
             battle.get("level_mode"),
             battle.get("level_difficulty"),
+            state.get("event_epoch"),
         )
 
     def _reset_run_recorder(self, state: dict[str, Any]) -> None:
         self._sync_game_dirs(state)
+        self._pending_adjustments.clear()
         battle = state.get("battle") or {}
         self._battle_key = self._extract_battle_key(state)
         self._recorder = BlackboxRecorder(
@@ -219,40 +231,88 @@ class TacticalSession:
         }
         return self._last_attribution
 
+    def _read_events(self, state: dict[str, Any], cursor: int) -> list[dict[str, Any]]:
+        """Drain from the last delivered seq. Never treat the high-water mark as an ACK."""
+        epoch = state.get("event_epoch")
+        stream = {"event_epoch": epoch} if epoch is not None else {}
+        events: list[dict[str, Any]] = []
+        last = int(state.get("event_seq") or 0)
+        while True:
+            page = self._call_bridge("get_events", since_seq=cursor, limit=200, **stream)
+            if epoch is not None and page.get("event_epoch") != epoch:
+                raise BridgeCommandError("BATTLE_CHANGED", "Event stream changed during retrieval")
+            dropped = int(page.get("dropped_events") or page.get("dropped") or 0)
+            if dropped:
+                state["dropped_events"] = max(dropped, state.get("dropped_events", 0))
+            rows = page.get("events") or []
+            last = max(last, int(page.get("last_seq") or 0))
+            if not rows and cursor < last:
+                raise BridgeProtocolError(f"Empty event page at {cursor}, server advertises {last}")
+            for ev in rows:
+                seq = ev.get("seq")
+                if not isinstance(seq, int) or seq <= cursor:
+                    raise BridgeProtocolError(f"Invalid event seq {seq!r} after {cursor}")
+                if seq != cursor + 1:
+                    if seq != page.get("first_seq") and not (epoch is None and dropped and not events):
+                        raise BridgeProtocolError(f"Event gap after {cursor}, received {seq}")
+                    # Hard overflow or an explicit replay older than the retained history.
+                    state["first_available_seq"] = seq
+                cursor = seq
+                events.append(ev)
+            if cursor >= last:
+                return events
+
     def _sync_state_and_events(
         self,
         *,
         allow_wave_peek: bool = False,
         since_event_seq: int | None = None,
-        advance_cursor: bool | None = None,
+        state: dict[str, Any] | None = None,
+        execution: tuple[dict[str, Any], str] | None = None,
     ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any] | None]:
-        state = self._call_bridge("get_state", allow_wave_peek=allow_wave_peek)
+        if state is None:
+            state = self._call_bridge("get_state", allow_wave_peek=allow_wave_peek)
         self._sync_game_dirs(state)
         key = self._extract_battle_key(state)
         state_event_seq = int(state.get("event_seq") or 0)
 
-        # Detect fresh battle or in-game restart (event_seq reset backwards or battle key changed)
-        if key is not None:
-            if (
-                self._recorder is None
-                or self._battle_key != key
-                or (state_event_seq < self._last_event_seq)
-            ):
-                self._reset_run_recorder(state)
+        changed = self._battle_key != key or state_event_seq < self._last_event_seq
+        if changed and execution and self._recorder is not None:
+            # A manual exit/restart during execute has no old-battle freeze frame.
+            # Preserve its trace without taking the new map's state or updating notes.
+            self._recorder.record_execute(execution[0], "left_battle" if key is None else "battle_changed", None)
+            self._recorder.save()
+            execution = None
 
-        cursor = self._last_event_seq if since_event_seq is None else int(since_event_seq)
-        ev_resp = self._call_bridge("get_events", since_seq=cursor, limit=200)
-        new_events: list[dict[str, Any]] = list(ev_resp.get("events") or [])
-        last_seq = max(int(ev_resp.get("last_seq") or 0), state_event_seq)
-        should_advance = (since_event_seq is None) if advance_cursor is None else bool(advance_cursor)
-        if should_advance:
-            self._last_event_seq = max(self._last_event_seq, last_seq)
+        if key is None:
+            self._battle_key = self._recorder = None
+            self._last_event_seq = 0
+            self._outcome_finalized = False
+            self._last_attribution = None
+        elif self._recorder is None or changed:
+            self._reset_run_recorder(state)
+
+        replay = since_event_seq is not None
+        cursor = self._last_event_seq if since_event_seq is None else max(0, int(since_event_seq))
+        # Always record in order, including when the first call is a partial replay.
+        # The caller's offset filters its view only and cannot acknowledge anything.
+        recorded = self._read_events(state, min(cursor, self._last_event_seq))
+        new_events = [ev for ev in recorded if ev["seq"] > cursor] if replay else recorded
 
         attribution: dict[str, Any] | None = None
         if self._recorder is not None:
-            self._recorder.record_state(state)
-            self._recorder.record_events(new_events)
             battle = state.get("battle") or {}
+            self._recorder.record_state(state)
+            self._recorder.record_events(recorded)
+            if execution:
+                self._recorder.record_execute(*execution, state)
+            if not replay and new_events:
+                self._last_event_seq = new_events[-1]["seq"]
+                if state.get("event_epoch") is not None:
+                    self._call_bridge(
+                        "get_events", since_seq=self._last_event_seq, limit=0,
+                        event_epoch=state["event_epoch"], ack_seq=self._last_event_seq,
+                    )
             if battle.get("game_outcome") is not None and not self._outcome_finalized:
                 attribution = self._finalize_run()
 
@@ -286,6 +346,9 @@ class TacticalSession:
         digest = summarize_state(state, topology=topo, stage_note=note)
         digest["event_seq"] = self._last_event_seq
         digest["new_events"] = new_events
+        for key in ("dropped_events", "first_available_seq"):
+            if state.get(key):
+                digest[key] = state[key]
         if attribution is not None:
             digest["attribution"] = attribution
         if extra:
@@ -458,15 +521,14 @@ class TacticalSession:
         *,
         pre_tick: int | None = None,
         pre_wave: int | None = None,
+        pre_epoch: int | None = None,
         timeout_sec: float = 6.0,
     ) -> dict[str, Any]:
         start_wall = time.monotonic()
         deadline = start_wall + timeout_sec
-        last_state: dict[str, Any] | None = None
         while time.monotonic() < deadline:
             time.sleep(0.15)
             st = self._call_bridge("get_state", allow_wave_peek=False)
-            last_state = st
             battle = st.get("battle") or {}
             if not st.get("in_battle") or battle.get("game_outcome") is not None:
                 continue
@@ -480,13 +542,20 @@ class TacticalSession:
                 or (pre_tick is not None and pre_tick > 0 and tick_now < pre_tick)
                 or (pre_tick is None or pre_tick <= 30) and (time.monotonic() - start_wall >= 0.3)
             )
+            if pre_epoch is not None:
+                restarted_ok = st.get("event_epoch") is not None and st["event_epoch"] != pre_epoch
             if restarted_ok:
                 self._reset_run_recorder(st)
                 return st
-        if last_state is not None:
-            self._reset_run_recorder(last_state)
-            return last_state
         raise BridgeConnectionError("Timed out waiting for level to reload after restart_level")
+
+    def _legacy_receipt(self, gold_before: int | None) -> dict[str, Any]:
+        """Older bridges lack an inline receipt. Sample again after each command."""
+        after = self._call_bridge("get_state", allow_wave_peek=False).get("battle") or {}
+        return {
+            "gold_before": gold_before, "gold_after": after.get("gold"), "tick": after.get("tick"),
+            "tick_ts": after.get("tick_ts"), "wave": after.get("wave_group_number"),
+        }
 
     def _wait_after_dismiss_notification(self, *, timeout_sec: float = 1.5) -> dict[str, Any]:
         deadline = time.monotonic() + timeout_sec
@@ -521,6 +590,10 @@ class TacticalSession:
                     f"Order #{idx} command {cmd!r} is not allowed in gameplay MCP",
                 )
 
+        st_pre = self._call_bridge("get_state", allow_wave_peek=False)
+        self._require_slot3(st_pre)
+        self._sync_state_and_events(state=st_pre)
+        gold_before = (st_pre.get("battle") or {}).get("gold")
         if adjustments:
             self._pending_adjustments.extend(str(a) for a in adjustments if str(a).strip())
 
@@ -530,44 +603,44 @@ class TacticalSession:
         for idx, order in enumerate(orders):
             cmd = str(order["cmd"])
             params = {k: v for k, v in order.items() if k != "cmd"}
-            pre_tick: int | None = None
-            pre_wave: int | None = None
-
-            # If restarting mid-run after leaks/actions, persist blackbox & merge facts before wiping
-            if cmd == "restart_level":
-                if self._recorder is not None:
-                    pre_tick = self._recorder.last_battle_meta.get("tick")
-                    pre_wave = self._recorder.last_battle_meta.get("wave_group_number")
-                    if not self._outcome_finalized and (
-                        self._recorder.events or self._recorder.actions or self._pending_adjustments
-                    ):
-                        attribution_on_restart = self._finalize_run()
-
+            if cmd == "restart_level" and idx:
+                st_pre, _, _ = self._sync_state_and_events()
+                self._require_slot3(st_pre)
             try:
                 resp = self._call_bridge("request", cmd, params if params else None)
-            except BridgeCommandError as exc:
+            except (BridgeConnectionError, BridgeProtocolError):
                 if self._recorder is not None:
-                    self._recorder.record_action(cmd, params, ok=False, error_code=exc.code)
-                # Refresh current gold best-effort for caller context
-                gold_now = None
-                try:
-                    st_err = self._call_bridge("get_state", allow_wave_peek=False)
-                    gold_now = (st_err.get("battle") or {}).get("gold")
-                except BridgeError:
-                    pass
+                    self._recorder.record_action(
+                        cmd, params, ok=False, error_code="RECEIPT_UNAVAILABLE",
+                        receipt={"gold_before": gold_before}, result={"settlement": "unknown"},
+                    )
+                raise
+            except BridgeCommandError as exc:
+                detail = dict(exc.detail) if isinstance(exc.detail, dict) else exc.detail
+                receipt = detail.pop("receipt", {}) if isinstance(detail, dict) else {}
+                if not receipt:
+                    receipt = self._legacy_receipt(gold_before)
+                if self._recorder is not None:
+                    self._recorder.record_action(cmd, params, ok=False, error_code=exc.code, receipt=receipt)
                 return {
                     "ok": False,
                     "executed_count": len(results),
                     "total_orders": len(orders),
                     "failed_step": idx,
                     "failed_cmd": cmd,
-                    "error": {"code": exc.code, "message": exc.message, "detail": exc.detail},
-                    "gold": gold_now,
+                    "error": {"code": exc.code, "message": exc.message, "detail": detail},
+                    "gold": receipt.get("gold_after"),
                     "results": results,
                 }
 
+            receipt = resp.pop("receipt", None)
+            if not receipt and cmd != "restart_level":
+                receipt = self._legacy_receipt(gold_before)
             if self._recorder is not None:
-                self._recorder.record_action(cmd, params, ok=True)
+                self._recorder.record_action(cmd, params, ok=True, receipt=receipt, result=resp)
+            if receipt:
+                gold_before = receipt.get("gold_after")
+
             results.append({"step": idx, "cmd": cmd, "data": resp})
 
             if cmd == "dismiss_notification" and resp.get("notification_open"):
@@ -576,7 +649,19 @@ class TacticalSession:
                 results[-1]["data"]["paused"] = bool(st_closed.get("paused"))
 
             if cmd == "restart_level":
-                st_fresh = self._wait_after_restart(pre_tick=pre_tick, pre_wave=pre_wave)
+                if self._recorder is not None:
+                    if self._outcome_finalized:
+                        self._recorder.save()  # add the restart receipt without counting another attempt
+                    else:
+                        attribution_on_restart = self._finalize_run()
+                before = st_pre.get("battle") or {}
+                st_fresh = self._wait_after_restart(
+                    pre_tick=before.get("tick"), pre_wave=before.get("wave_group_number"),
+                    pre_epoch=st_pre.get("event_epoch"),
+                )
+                if idx + 1 < len(orders):
+                    self._require_slot3(st_fresh)
+                gold_before = (st_fresh.get("battle") or {}).get("gold")
                 results[-1]["restarted_battle"] = {
                     "level_idx": (st_fresh.get("battle") or {}).get("level_idx"),
                     "wave": (st_fresh.get("battle") or {}).get("wave_group_number"),
@@ -646,7 +731,9 @@ class TacticalSession:
             raise BridgeCommandError("INVALID_PARAMS", "leak_critical_eta must be >= 0")
 
         # Pre-flight battle gate check
-        st_pre, _, attr_pre = self._sync_state_and_events(allow_wave_peek=False)
+        st_pre = self._call_bridge("get_state", allow_wave_peek=False)
+        self._require_slot3(st_pre)
+        st_pre, _, attr_pre = self._sync_state_and_events(state=st_pre)
         if not st_pre.get("in_battle"):
             if (st_pre.get("battle") or {}).get("game_outcome") is not None:
                 return self._build_observe_payload(
@@ -662,10 +749,9 @@ class TacticalSession:
         if st_pre.get("notification_open"):
             raise BridgeCommandError("NOTIFICATION_OPEN", "In-game notification/tutorial popup is open; dismiss it first")
 
-        cursor_before = self._last_event_seq
         started_gui_hidden = bool(st_pre.get("gui_hidden"))
         tset = set(triggers)
-        self._call_bridge(
+        configured = self._call_bridge(
             "configure_auto_pause",
             enabled=True,
             wave_start=("wave_start" in tset),
@@ -688,6 +774,16 @@ class TacticalSession:
             hero_low_hp=float(hero_low_hp) if hero_low_hp is not None else 0.0,
             clear_last=True,
         )
+        effective = configured.get("auto_pause_config") or {}
+        config = {
+            "max_seconds": max_sec, "pause_on": triggers, "gold_trigger": gold_trigger,
+            "hero_low_hp": hero_low_hp, "leak_danger_nodes": leak_danger_nodes,
+            "leak_critical_nodes": leak_critical_nodes, "leak_critical_eta": leak_critical_eta,
+        }
+        # Omitted node thresholds persist in Lua. Keep their effective values as well.
+        for name in ("leak_danger_nodes", "leak_critical_nodes", "leak_critical_eta"):
+            if name in effective and effective[name] != config[name]:
+                config.setdefault("effective", {})[name] = effective[name]
         self._call_bridge("set_paused", False)
 
         # Wall-clock watchdog prevents infinite hang if game minimizes, freezes, or blocks
@@ -709,21 +805,21 @@ class TacticalSession:
                 stop_reason = "game_outcome"
                 break
             if st.get("pause_menu_open"):
-                raise BridgeCommandError(
-                    "PAUSE_MENU_OPEN",
-                    "Execution interrupted: native ESC pause menu opened during execute()",
-                )
+                stop_reason = "pause_menu_open"
+                break
             if st.get("notification_open"):
                 stop_reason = "notification_open"
                 break
             if not st.get("in_battle"):
                 stop_reason = "left_battle"
                 break
+            if self._extract_battle_key(st) != self._battle_key:
+                stop_reason = "battle_changed"
+                break
             if started_gui_hidden and not st.get("gui_hidden"):
-                try:
-                    self._call_bridge("set_paused", True)
-                except BridgeError:
-                    pass
+                self._require_slot3(st)
+                self._call_bridge("set_paused", True)
+                st = self._call_bridge("get_state", allow_wave_peek=False)
                 stop_reason = "cutscene_ended"
                 break
             if st.get("paused") is True:
@@ -732,22 +828,25 @@ class TacticalSession:
                 break
 
         if stop_reason is None:
-            # Watchdog expired: force-pause best-effort and fail fast
-            try:
+            st = self._call_bridge("get_state", allow_wave_peek=False)
+            self._require_slot3(st)
+            if st.get("in_battle") and self._extract_battle_key(st) == self._battle_key:
                 self._call_bridge("set_paused", True)
-            except BridgeError:
-                pass
+                st = self._call_bridge("get_state", allow_wave_peek=False)
+            stop_reason = "watchdog_timeout"
+
+        # Capture the actual stop frame before finalization, including the last execute().
+        st_final, new_events, attribution = self._sync_state_and_events(
+            state=st, execution=(config, stop_reason),
+        )
+        if stop_reason == "pause_menu_open":
+            raise BridgeCommandError("PAUSE_MENU_OPEN", "Native ESC pause menu opened during execute()")
+        if stop_reason == "watchdog_timeout":
             raise BridgeCommandError(
                 "WATCHDOG_TIMEOUT",
                 f"execute() exceeded wall-clock watchdog ({watchdog_sec:.1f}s) without auto-pause or outcome",
             )
 
-        # Pull final settled state & ALL incremental events accrued during execute()
-        st_final, new_events, attribution = self._sync_state_and_events(
-            allow_wave_peek=False,
-            since_event_seq=cursor_before,
-            advance_cursor=True,
-        )
         elapsed_wall = round(time.monotonic() - start_wall, 2)
 
         return self._build_observe_payload(

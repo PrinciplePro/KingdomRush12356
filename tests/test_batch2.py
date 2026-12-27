@@ -181,6 +181,32 @@ end
 """
 
 
+def _run_native(gid: str, script: str) -> dict[str, Any]:
+    """Real desktop VM, entity templates, menus and scripts. No game boot or storage access."""
+    from tests.test_patch25 import _run_luajit_with_real_modules
+    from tests.test_patch26 import _build_full_game_preloads, _love_stub_preamble
+
+    adapter, dll, exe = {
+        "kr1": (KR1_ADAPTER, KR1_LUA_DLL, KR1_EXE),
+        "kr2": (KR2_ADAPTER, KR2_LUA_DLL, KR2_EXE),
+        "kr3": (KR3_ADAPTER, KR3_LUA_DLL, KR3_EXE),
+    }[gid]
+    preamble = _love_stub_preamble(adapter.parent, gid) + """
+package.loaded.storage = { active_slot_idx = 3 }
+local i18n = require("i18n")
+i18n.current_locale = "en"
+i18n.msgs = { en = require("strings_en") }
+local E = require("entity_db")
+E.components = {}; E.entities = {}; E.last_id = 1
+require("components"); require("templates"); require("game_templates")
+local P = require("path_db")
+P.paths = {}
+require("sound_db").queue = function() end
+simulation = { queue_insert_entity = function() end }
+"""
+    return json.loads(_run_luajit_with_real_modules(dll, exe, _build_full_game_preloads(gid, exe), preamble + script))
+
+
 class TestBatch2RealLuaJIT(unittest.TestCase):
     """Real KR1 / KR2 / KR3 LuaJIT 2.0.4 VM tests for all Batch 2 features."""
 
@@ -503,37 +529,8 @@ return _REAL_JSON.encode({ ok = true, kr1_verified = true })
         if not (KR2_LUA_DLL.is_file() and KR2_EXE.is_file()):
             self.skipTest("KR2 Steam binaries not found locally")
 
-        lua_script = _common_lua_preamble(KR2_ADAPTER.parent) + """
-package.preload["storage"] = function() return { active_slot_idx = 3 } end
-package.preload["path_db"] = function()
-    return { paths = {}, valid_node_nearby = function() return true end }
-end
-package.preload["grid_db"] = function()
-    return { cell_is_only = function() return true end }
-end
-
-local templates = {
-    soldier_legionnaire = { unit = { price = 100 } },
-    soldier_djinn = { unit = { price = 150 } },
-}
-package.preload["entity_db"] = function()
-    return { get_template = function(_, name) return templates[name] end }
-end
-package.preload["data.tower_menus_data"] = function()
-    return {
-        pirate_camp = { [1] = {
-            { action = "tw_buy_attack", action_arg = 1, place = 1 },
-            { action = "tw_buy_attack", action_arg = 2, place = 2 },
-            { action = "tw_buy_attack", action_arg = 3, place = 3 },
-        } },
-        neptune = { [1] = { { action = "tw_point", place = 1 } } },
-        mercenaries_desert = { [1] = {
-            { action = "tw_buy_soldier", action_arg = "soldier_legionnaire", place = 1 },
-            { action = "tw_buy_soldier", action_arg = "soldier_djinn", place = 2 },
-        } },
-    }
-end
-
+        lua_script = """
+P.valid_node_nearby = function(_, x, y) return y >= 200 and y <= 450 end
 local sig = require("hump.signal")
 
 local store = {
@@ -570,42 +567,31 @@ store.entities[20] = tw_umbra_target
 store.entities[510] = mod_sand
 
 -- Tower 21: player-sold tower (sell=true -> MUST NOT trigger tower_destroyed!)
-local tw_sell = {
-    id = 21, template_name = "tower_archer_1", pos = { x = 240, y = 300 },
-    tower = { type = "archer", level = 1, holder_id = "2", spent = 70, can_be_sold = true },
-}
+local tw_sell = E:create_entity("tower_archer_1")
+tw_sell.id, tw_sell.tower.holder_id, tw_sell.tower.spent = 21, "2", 70
 store.entities[21] = tw_sell
 
 -- Tower 22: KR2 pirate_camp (tw_buy_attack 1/2/3 with needs_point=true)
-local pirate_camp = {
-    id = 22, template_name = "tower_pirate_camp", pos = { x = 300, y = 300 },
-    tower = { type = "pirate_camp", level = 1, holder_id = "3", spent = 0, can_be_sold = false },
-    attacks = { list = {
-        { price = 150, cooldown = 10, ts = 0 },
-        { price = 250, cooldown = 15, ts = 0 },
-        { price = 450, cooldown = 20, ts = 0 },
-    } },
-    user_selection = {
-        can_select_point_fn = function(_, x, y) return y >= 200 and y <= 450 end,
-    },
-}
+local pirate_camp = E:create_entity("tower_pirate_camp")
+pirate_camp.id, pirate_camp.tower.holder_id = 22, "3"
 store.entities[22] = pirate_camp
+local guns = coroutine.create(pirate_camp.main_script.update)
+assert(coroutine.resume(guns, pirate_camp, store))
+for i, price in ipairs({25, 45, 60}) do
+    local attack = pirate_camp.attacks.list[i]
+    assert(attack.price == price and attack.cooldown == nil)
+end
 
--- Tower 23: KR2 neptune (tw_point)
-local neptune = {
-    id = 23, template_name = "tower_neptune", pos = { x = 360, y = 300 },
-    tower = { type = "neptune", level = 1, holder_id = "4", spent = 0, can_be_sold = false },
-    attacks = { list = { { cooldown = 12, ts = 20.0 } } },
-    user_selection = { allowed = true, can_select_point_fn = function() return true end },
-}
+local neptune = E:create_entity("tower_neptune")
+neptune.id, neptune.tower.holder_id = 23, "4"
+neptune.powers.ray.level, neptune.user_selection.allowed = 1, true
+neptune.attacks.list[1].ts = store.tick_ts - neptune.attacks.list[1].cooldown
 store.entities[23] = neptune
 
--- Tower 24: KR2 mercenaries_desert (2 tw_buy_soldier options)
-local merc_desert = {
-    id = 24, template_name = "tower_mercenaries_desert", pos = { x = 420, y = 300 },
-    tower = { type = "mercenaries_desert", level = 1, holder_id = "5", spent = 0, can_be_sold = false },
-    barrack = { max_soldiers = 3, rally_range = 140, soldiers = {}, unit_bought = nil },
-}
+local merc_desert = E:create_entity("tower_barrack_mercenaries")
+merc_desert.id, merc_desert.tower.holder_id = 24, "5"
+merc_desert.barrack.rally_pos = {x=420,y=320}
+local recruits = coroutine.create(merc_desert.main_script.update)
 store.entities[24] = merc_desert
 
 -- KR2 button_steal_dragon_gold
@@ -651,23 +637,16 @@ local sim = {
             dragon_btn.already_stolen = true
             store.player_gold = store.player_gold + 100
         end
-        if pirate_camp.user_selection.arg ~= nil and pirate_camp.user_selection.new_pos ~= nil then
-            local idx = pirate_camp.user_selection.arg
-            store.player_gold = store.player_gold - pirate_camp.attacks.list[idx].price
-            pirate_camp.attacks.list[idx].ts = store.tick_ts
-            pirate_camp.user_selection.arg = nil
-            pirate_camp.user_selection.new_pos = nil
-        end
+        -- Real game_scripts.lua consumes new_pos and retains arg through the cannon animation.
+        for _, sp in pairs(pirate_camp.render.sprites) do sp.runs = 1 end
+        assert(coroutine.resume(guns))
         if neptune.user_selection.new_pos ~= nil then
             neptune.user_selection.new_pos = nil
             neptune.user_selection.allowed = false
             neptune.attacks.list[1].ts = store.tick_ts
         end
         if merc_desert.barrack.unit_bought ~= nil then
-            local sname = merc_desert.barrack.unit_bought
-            store.player_gold = store.player_gold - templates[sname].unit.price
-            table.insert(merc_desert.barrack.soldiers, { id = 950, health = { hp = 120, hp_max = 120, dead = false } })
-            merc_desert.barrack.unit_bought = nil
+            assert(coroutine.resume(recruits, merc_desert, store))
         end
     end
 }
@@ -748,10 +727,22 @@ assert(r12.error and r12.error.code == "INVALID_PARAMS", "r12=" .. _REAL_JSON.en
 local r13 = bridge.dispatch_request({ id = 13, cmd = "buy_tower_attack", params = { holder_id = "3", attack_index = 1, x = 300, y = 50 } })
 assert(r13.error and r13.error.code == "INVALID_TARGET_POS", "r13=" .. _REAL_JSON.encode(r13))
 local pa_ok = bridge.dispatch_request({ id = 14, cmd = "buy_tower_attack", params = { holder_id = "3", attack_index = 1, x = 300, y = 320 } })
-assert(pa_ok.ok == true and pa_ok.data.cost == 150 and pa_ok.data.settled == true, "r14=" .. _REAL_JSON.encode(pa_ok))
--- Immediate retry hits ON_COOLDOWN
-local r15 = bridge.dispatch_request({ id = 15, cmd = "buy_tower_attack", params = { holder_id = "3", attack_index = 1, x = 300, y = 320 } })
-assert(r15.error and r15.error.code == "ON_COOLDOWN", "r15=" .. _REAL_JSON.encode(r15))
+assert(pa_ok.ok and pa_ok.data.cost == 25 and pa_ok.data.settled, _REAL_JSON.encode(pa_ok))
+assert(pirate_camp.user_selection.arg == 1 and pirate_camp.user_selection.new_pos == nil)
+assert(pa_ok.data.tower.special_options[1].ready)
+local order = { cmd = "buy_tower_attack", params = { holder_id = "3", attack_index = 2, x = 300, y = 320 } }
+local r15 = bridge.dispatch_request(order)
+assert(r15.ok and not r15.data.settled and r15.data.settlement == "pending", _REAL_JSON.encode(r15))
+assert(r15.data.cost == 0 and r15.data.expected_cost == 45)
+assert(bridge.dispatch_request(order).error.code == "TOWER_BUSY")
+for i=1,90 do sim.do_tick() end
+assert(pirate_camp.user_selection.arg == 2 and pirate_camp.user_selection.new_pos == nil)
+assert(store.player_gold == pa_ok.data.gold - 45)
+for _, tower in ipairs({pirate_camp, neptune}) do
+    assert(tower.tower.can_be_sold)
+    local sell = bridge.dispatch_request({cmd = "sell_tower", params = {holder_id = tower.tower.holder_id}})
+    assert(sell.error.code == "CANNOT_SELL_TOWER" and not tower.tower.sell)
+end
 
 -- 7. KR2 neptune tw_point
 local nep_ok = bridge.dispatch_request({ id = 16, cmd = "point_tower", params = { holder_id = "4", x = 400, y = 300 } })
@@ -760,6 +751,7 @@ local r17 = bridge.dispatch_request({ id = 17, cmd = "point_tower", params = { h
 assert(r17.error and r17.error.code == "ON_COOLDOWN", "r17=" .. _REAL_JSON.encode(r17))
 
 -- 8. KR2 mercenaries_desert tw_buy_soldier (2 choices)
+merc_desert.barrack.door_open, merc_desert.barrack.door_open_ts = true, store.tick_ts
 local r18 = bridge.dispatch_request({ id = 18, cmd = "buy_tower_soldier", params = { holder_id = "5" } })
 assert(r18.error and r18.error.code == "AMBIGUOUS_SOLDIER", "r18=" .. _REAL_JSON.encode(r18))
 local dj_ok = bridge.dispatch_request({ id = 19, cmd = "buy_tower_soldier", params = { holder_id = "5", soldier = "soldier_djinn" } })
@@ -767,7 +759,7 @@ assert(dj_ok.ok == true and dj_ok.data.soldier == "soldier_djinn" and dj_ok.data
 
 return _REAL_JSON.encode({ ok = true, kr2_verified = true })
 """
-        res = json.loads(_run_luajit_script(KR2_LUA_DLL, KR2_EXE, lua_script))
+        res = _run_native("kr2", lua_script)
         self.assertTrue(res["ok"])
         self.assertTrue(res["kr2_verified"])
 
@@ -775,27 +767,9 @@ return _REAL_JSON.encode({ ok = true, kr2_verified = true })
         if not (KR3_LUA_DLL.is_file() and KR3_EXE.is_file()):
             self.skipTest("KR3 Steam binaries not found locally")
 
-        lua_script = _common_lua_preamble(KR3_ADAPTER.parent) + """
-package.preload["storage"] = function() return { active_slot_idx = 3 } end
-package.preload["path_db"] = function()
-    return { paths = {}, valid_node_nearby = function() return true end }
-end
-package.preload["grid_db"] = function()
-    return { cell_is_only = function() return true end, find_waypoints = function() return {} end }
-end
-
-local templates = {
-    soldier_ewok = { unit = { price = 80 } },
-}
-package.preload["entity_db"] = function()
-    return { get_template = function(_, name) return templates[name] end }
-end
-package.preload["data.tower_menus_data"] = function()
-    return {
-        baby_black_dragon = { [1] = { { action = "tw_buy_attack", action_arg = 1, place = 1 } } },
-        ewok = { [1] = { { action = "tw_buy_soldier", action_arg = "soldier_ewok", place = 1 } } },
-    }
-end
+        lua_script = """
+P.valid_node_nearby = function() return true end
+package.loaded.grid_db = { cell_is_only = function() return true end, find_waypoints = function() return {} end }
 
 local store = {
     level_idx = 11,
@@ -853,31 +827,21 @@ store.entities[801] = durax_main
 store.entities[802] = durax_clone
 
 -- KR3 baby_black_dragon (tw_buy_attack with ignore_point=true, ui.can_select=false while flying)
-local black_dragon = {
-    id = 30, template_name = "tower_baby_black_dragon", pos = { x = 150, y = 200 },
-    tower = { type = "baby_black_dragon", level = 1, holder_id = "1", spent = 0, can_be_sold = false },
-    ui = { can_select = true },
-    attacks = { list = { { price = 100 } } },
-    user_selection = { ignore_point = true, arg = nil },
-}
+local black_dragon = E:create_entity("tower_black_baby_dragon")
+black_dragon.id, black_dragon.tower.holder_id = 30, "1"
+local flight = coroutine.create(black_dragon.main_script.update)
+assert(coroutine.resume(flight, black_dragon, store))
 store.entities[30] = black_dragon
 
--- KR3 ewok (tw_buy_soldier)
-local ewok = {
-    id = 31, template_name = "tower_ewok", pos = { x = 250, y = 200 },
-    tower = { type = "ewok", level = 1, holder_id = "2", spent = 0, can_be_sold = false },
-    barrack = { max_soldiers = 2, soldiers = {}, unit_bought = nil },
-}
+local ewok = E:create_entity("tower_ewok")
+ewok.id, ewok.tower.holder_id = 31, "2"
+ewok.barrack.rally_pos = {x=250,y=220}
+local recruits = coroutine.create(ewok.main_script.update)
 store.entities[31] = ewok
 
--- KR3 interactables: Mactans, plant_magic_blossom, crystal_arcane; crystal_unstable lacks ui!
-local mactans = {
-    id = 901, template_name = "enemy_mactans", pos = { x = 400, y = 350 },
-    enemy = { lives_cost = 20 },
-    health = { hp = 5000, hp_max = 5000, dead = false },
-    phase_signal = "tower_block",
-    ui = { can_click = true, clicked = nil },
-}
+local mactans = E:create_entity("enemy_mactans")
+mactans.id = 901
+assert(mactans.ui.can_click == true and mactans.enemy == nil and mactans.health == nil)
 local blossom = {
     id = 902, template_name = "plant_magic_blossom", pos = { x = 350, y = 280 },
     plant = { blocked = false },
@@ -903,15 +867,9 @@ local sim = {
     do_tick = function()
         store.tick = store.tick + 1
         store.tick_ts = store.tick_ts + store.tick_length
-        if black_dragon.user_selection.arg ~= nil then
-            store.player_gold = store.player_gold - 100
-            black_dragon.user_selection.arg = nil
-            black_dragon.ui.can_select = false -- dragon now in flight!
-        end
+        assert(coroutine.resume(flight))
         if ewok.barrack.unit_bought ~= nil then
-            store.player_gold = store.player_gold - 80
-            table.insert(ewok.barrack.soldiers, { id = 960, health = { hp = 90, hp_max = 90, dead = false } })
-            ewok.barrack.unit_bought = nil
+            assert(coroutine.resume(recruits, ewok, store))
         end
         if blossom.ui.clicked then
             blossom.ui.clicked = nil
@@ -970,11 +928,13 @@ assert(store.paused == false, "Durax clone expiration must NOT trigger hero_died
 -- 4. KR3 baby_black_dragon tw_buy_attack (ignore_point=true, works without x/y, then TOWER_BUSY while flying)
 local bd_ok = bridge.dispatch_request({ id = 4, cmd = "buy_tower_attack", params = { holder_id = "1" } })
 assert(bd_ok.ok == true and bd_ok.data.needs_point == false and bd_ok.data.cost == 100 and bd_ok.data.gold == 200)
+assert(bd_ok.data.settled and bd_ok.data.pulse_ticks == 2 and black_dragon.ui.can_select == false)
 assert(bridge.dispatch_request({ id = 5, cmd = "buy_tower_attack", params = { holder_id = "1" } }).error.code == "TOWER_BUSY")
 
 -- 5. KR3 ewok tw_buy_soldier
+ewok.barrack.door_open, ewok.barrack.door_open_ts = true, store.tick_ts
 local ew_ok = bridge.dispatch_request({ id = 6, cmd = "buy_tower_soldier", params = { holder_id = "2" } })
-assert(ew_ok.ok == true and ew_ok.data.soldier == "soldier_ewok" and ew_ok.data.cost == 80 and ew_ok.data.gold == 120)
+assert(ew_ok.ok == true and ew_ok.data.soldier == "soldier_ewok" and ew_ok.data.cost == 100 and ew_ok.data.gold == 100)
 
 -- 6. KR3 interactables: Wave 0 -> plant & arcane crystal NOT ready; crystal_unstable excluded; Mactans ready!
 local im = {}
@@ -998,7 +958,7 @@ assert(ca_ok.ok == true and crystal_arc.render.sprites[1].name == "attack" and c
 
 return _REAL_JSON.encode({ ok = true, kr3_verified = true })
 """
-        res = json.loads(_run_luajit_script(KR3_LUA_DLL, KR3_EXE, lua_script))
+        res = _run_native("kr3", lua_script)
         self.assertTrue(res["ok"])
         self.assertTrue(res["kr3_verified"])
 

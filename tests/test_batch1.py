@@ -194,7 +194,7 @@ end
 package.preload["data.tower_menus_data"] = function()
     return {{
         holder = {{ [0] = {{ {{ action = "tw_upgrade", action_arg = "tower_build_archer", place = 1 }} }} }},
-        archer = {{ [1] = {{ {{ action = "tw_upgrade", action_arg = "tower_archer_2", place = 1 }} }} }},
+        archer = {{ [1] = {{ {{ action = "tw_upgrade", action_arg = "tower_archer_2", place = 5 }}, {{ action = "tw_sell", place = 9 }} }} }},
         barrack = {{ [1] = {{ {{ action = "tw_rally", place = 1 }} }} }},
         druid = {{ [4] = {{ {{ action = "tw_rally", place = 1 }}, {{ action = "upgrade_power", action_arg = "nature", place = 2 }} }} }},
     }}

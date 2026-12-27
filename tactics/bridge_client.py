@@ -173,8 +173,15 @@ class KRBridgeClient:
     def get_state(self, allow_wave_peek: bool = False) -> dict[str, Any]:
         return self.request("get_state", {"allow_wave_peek": bool(allow_wave_peek)})
 
-    def get_events(self, since_seq: int = 0, limit: int = 100) -> dict[str, Any]:
-        return self.request("get_events", {"since_seq": int(since_seq), "limit": int(limit)})
+    def get_events(
+        self, since_seq: int = 0, limit: int = 100, *, event_epoch: int | None = None, ack_seq: int | None = None
+    ) -> dict[str, Any]:
+        params = {"since_seq": int(since_seq), "limit": int(limit)}
+        if event_epoch is not None:
+            params["event_epoch"] = event_epoch
+        if ack_seq is not None:
+            params["ack_seq"] = ack_seq
+        return self.request("get_events", params)
 
     def set_paused(self, paused: bool) -> dict[str, Any]:
         return self.request("set_paused", {"paused": bool(paused)})

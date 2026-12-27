@@ -16,6 +16,21 @@ from tactics.notes import build_loadout_fingerprint
 DEFAULT_RUNS_DIR = Path(__file__).resolve().parent.parent / "runs"
 
 
+def _pick(source: dict[str, Any], *keys: str) -> dict[str, Any]:
+    return {k: source[k] for k in keys if source.get(k) is not None}
+
+
+def _hero_snapshot(hero: dict[str, Any]) -> dict[str, Any]:
+    out = _pick(hero, "id", "template_name", "level", "xp", "xp_pct", "hp", "hp_max", "state", "pos", "is_clone")
+    active = [
+        _pick(s, "name", "ready", "cooldown_remaining") for s in hero.get("skills") or []
+        if s.get("kind") == "active" and ("ready" in s or "cooldown_remaining" in s)
+    ]
+    if active:
+        out["skills"] = active
+    return out
+
+
 class BlackboxRecorder:
     """Records actions, Lua telemetry events, observed enemies, and generates hard-fact attribution."""
 
@@ -34,6 +49,7 @@ class BlackboxRecorder:
         self.level_difficulty = int(level_difficulty)
         self.data_dir = Path(data_dir) if data_dir is not None else DEFAULT_RUNS_DIR
         self.started_at = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        self._run_path: Path | None = None
 
         self.observed_enemies: dict[str, dict[str, Any]] = {}
         self.observed_waves: dict[str, dict[str, Any]] = {}
@@ -43,11 +59,15 @@ class BlackboxRecorder:
         self.events: list[dict[str, Any]] = []
         self._seen_event_seqs: set[int] = set()
         self.actions: list[dict[str, Any]] = []
+        self.execute_configs: list[dict[str, Any]] = []
+        self.decisions: list[dict[str, Any]] = []
+        self.dropped_events = 0
         self.outcome: dict[str, Any] | None = None
         self.last_battle_meta: dict[str, Any] = {}
         self.initial_loadout: dict[str, Any] | None = None
 
     def record_state(self, state: dict[str, Any]) -> None:
+        self.dropped_events = max(self.dropped_events, int(state.get("dropped_events") or 0))
         if state.get("game"):
             self.game_id = str(state["game"])
         battle = state.get("battle")
@@ -165,6 +185,8 @@ class BlackboxRecorder:
         wave: int | None = None,
         tick: int | None = None,
         error_code: str | None = None,
+        receipt: dict[str, Any] | None = None,
+        result: dict[str, Any] | None = None,
     ) -> None:
         self.actions.append(
             {
@@ -174,8 +196,80 @@ class BlackboxRecorder:
                 "wave": wave if wave is not None else self.last_battle_meta.get("wave_group_number", 0),
                 "tick": tick if tick is not None else self.last_battle_meta.get("tick", 0),
                 "error_code": error_code,
+                **_pick(receipt or {}, "tick", "tick_ts", "wave", "gold_before", "gold_after", "event_seq"),
+                **_pick(result or {}, "settled", "settlement", "expected_cost", "cost", "pulse_ticks"),
             }
         )
+
+    def record_execute(self, config: dict[str, Any], reason: str, state: dict[str, Any] | None) -> None:
+        """One stop per advance. Keep only scalar evidence and zero-based references."""
+        if config not in self.execute_configs:
+            self.execute_configs.append(config)
+        config_index = self.execute_configs.index(config)
+        if state is None:
+            self.decisions.append({"config": config_index, "stop_reason": reason, "snapshot_unavailable": True})
+            return
+        battle = state.get("battle") or {}
+        tick = battle.get("tick")
+        lap = state.get("last_auto_pause") or {}
+        auto = lap.get("reason") and lap.get("tick", tick) == tick
+        decision = {
+            "config": config_index,
+            "pause_reason": lap["reason"] if auto else reason,
+            "wave": battle.get("wave_group_number"),
+            **_pick(battle, "tick", "tick_ts", "lives", "gold"),
+            **_pick(state, "event_seq"),
+            "heroes": [_hero_snapshot(h) for h in state.get("heroes") or []],
+            "abilities": [
+                _pick(a, "id", "ready" if "ready" in a else "usable", "cooldown_remaining", "unusable_reason")
+                for a in state.get("abilities") or []
+            ],
+        }
+        if reason != decision["pause_reason"]:
+            decision["stop_reason"] = reason
+        if auto and lap.get("detail"):
+            decision["detail"] = lap["detail"]
+        if auto and state.get("other_pause_reasons"):
+            decision["other_pause_reasons"] = state["other_pause_reasons"]
+        enemies = (e for e in state.get("enemies") or [] if e.get("nodes_to_goal") is not None)
+        threats = sorted(enemies, key=lambda e: e["nodes_to_goal"])[:3]
+        if threats:
+            decision["threats"] = [
+                _pick(e, "id", "template_name", "path_index", "nodes_to_goal", "hp", "blocked", "stunned", "pos")
+                for e in threats
+            ]
+        same_tick = [e["seq"] for e in self.events if "seq" in e and e.get("tick") == tick]
+        if same_tick:
+            decision["event_seqs"] = same_tick
+        if decision["pause_reason"] == "life_lost":
+            # The native leak signal can precede the pause poll by several ticks.
+            start_seq = self.decisions[-1].get("event_seq", 0) if self.decisions else 0
+            losses = [e for e in self.events if e.get("type") == "enemy_leaked" and e.get("seq", 0) > start_seq]
+            if losses:
+                decision["loss_seqs"] = [e["seq"] for e in losses]
+            else:
+                decision["before_loss"] = self._before_loss({"tick": tick})
+        self.decisions.append(decision)
+
+    def _before_loss(self, event: dict[str, Any]) -> dict[str, list[int]]:
+        # A rescue ordered after the leak can have the very same paused tick.
+        def prior(row: dict[str, Any]) -> bool:
+            if row.get("snapshot_unavailable"):
+                return False
+            if row.get("event_seq") is not None and event.get("seq") is not None:
+                return row["event_seq"] < event["seq"]
+            return (row.get("tick") or 0) < (event.get("tick") or 0)
+
+        stops = [i for i, d in enumerate(self.decisions) if prior(d)]
+        warnings = [
+            i for i in stops if self.decisions[i]["pause_reason"] == "leak_danger"
+            or "leak_danger" in self.decisions[i].get("other_pause_reasons", [])
+        ]
+        return {
+            "decisions": stops[-3:],
+            "warnings": warnings[-2:],
+            "actions": [i for i, a in enumerate(self.actions) if prior(a)][-5:],
+        }
 
     def analyze(self) -> dict[str, Any]:
         """Produce deterministic, hard-fact post-battle attribution."""
@@ -213,6 +307,9 @@ class BlackboxRecorder:
                 ready_abilities = list(d.get("ready_abilities") or [])
 
                 leak_entry: dict[str, Any] = {
+                    **_pick(ev, "seq", "tick_ts"),
+                    **_pick(d, "enemy_id"),
+                    "before_loss": self._before_loss(ev),
                     "wave": wave,
                     "tick": ev.get("tick", 0),
                     "path_index": pi,
@@ -352,6 +449,8 @@ class BlackboxRecorder:
         }
         if self.initial_loadout is not None:
             out["loadout"] = self.initial_loadout
+        if self.dropped_events:
+            out["dropped_events"] = self.dropped_events
         return out
 
     def save(self, filename: str | None = None) -> Path:
@@ -360,12 +459,23 @@ class BlackboxRecorder:
             f"{self.game_id}_L{self.level_idx:02d}_m{self.level_mode}_d{self.level_difficulty}_{self.started_at}.json"
         )
         out_path = self.data_dir / fname
+        if filename is None:
+            # Keep rapid retries separate, but update the same file for a late restart receipt.
+            if self._run_path is None:
+                index = 1
+                while out_path.exists():
+                    index += 1
+                    out_path = self.data_dir / f"{Path(fname).stem}_{index}.json"
+                self._run_path = out_path
+            out_path = self._run_path
         payload = {
             "analysis": self.analyze(),
             "actions": self.actions,
             "events": self.events,
+            "execute_configs": self.execute_configs,
+            "decisions": self.decisions,
         }
         tmp_path = out_path.with_suffix(".json.tmp")
-        tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp_path.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
         tmp_path.replace(out_path)
         return out_path

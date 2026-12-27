@@ -1,6 +1,6 @@
 -- adapters/love2d_common/bridge_core.lua
 -- Shared LÖVE 0.10.2 / LuaJIT 2.0.4 tactical bridge core for KR1, KR2 (Frontiers), and KR3 (Origins).
--- Provides non-blocking loopback TCP NDJSON server (127.0.0.1:18770), Slot 1 hard write-guard,
+-- Provides non-blocking loopback TCP NDJSON server (127.0.0.1:18770), Slot 3-only writes,
 -- ring-buffer battle event_log, auto-pause (including tower_blocked & tower_destroyed),
 -- native "front-door" write actions (towers, special tower menus, heroes/clones, abilities,
 -- tactical interactable click_entity), multi-page notification dismissal, and deferred restart.
@@ -12,11 +12,12 @@ local bit = require("bit")
 
 local BRIDGE_HOST = "127.0.0.1"
 local BRIDGE_PORT = 18770
-local BRIDGE_VERSION = "0.6.0-patch2.6"
+local BRIDGE_VERSION = "0.7.0-batch3a"
 local MAX_LINE_BYTES = 65536
 local MAX_CLIENTS = 4
 local MAX_COMMANDS_PER_FRAME = 16
-local EVENT_LOG_CAPACITY = 256
+local EVENT_REPLAY = 256
+local EVENT_LOG_CAPACITY = 4096
 
 local DEFAULT_ABILITY_SPECS = {
 	{ slot = 1, key = "power_1", id = "power_1", kind = "spell" },
@@ -134,6 +135,9 @@ function BridgeCore.create(config)
 			last_auto_pause = nil,
 		},
 		event_log = {
+			epoch = 0,
+			first_seq = 1,
+			acked_seq = 0,
 			next_seq = 1,
 			dropped = 0,
 			items = {},
@@ -344,15 +348,22 @@ function BridgeCore.create(config)
 			wave = store and finite_num(store.wave_group_number) or 0,
 			data = payload or {},
 		}
-		table.insert(M.event_log.items, entry)
-		if #M.event_log.items > EVENT_LOG_CAPACITY then
-			table.remove(M.event_log.items, 1)
-			M.event_log.dropped = M.event_log.dropped + 1
+		local log = M.event_log
+		-- Retain unacknowledged events and a replay window in one bounded ring.
+		if seq - log.first_seq >= EVENT_LOG_CAPACITY then
+			if log.first_seq > log.acked_seq then
+				log.dropped = log.dropped + 1
+			end
+			log.first_seq = log.first_seq + 1
 		end
+		log.items[(seq - 1) % EVENT_LOG_CAPACITY + 1] = entry
 		return entry
 	end
 
 	local function clear_events()
+		M.event_log.epoch = M.event_log.epoch + 1
+		M.event_log.first_seq = 1
+		M.event_log.acked_seq = 0
 		M.event_log.next_seq = 1
 		M.event_log.dropped = 0
 		M.event_log.items = {}
@@ -367,6 +378,9 @@ function BridgeCore.create(config)
 		end
 		if slot_idx == nil then
 			return false, "NO_ACTIVE_SLOT", "Write blocked: active_slot_idx is nil (select disposable Slot 3 first)"
+		end
+		if slot_idx ~= 3 then
+			return false, "SLOT_3_REQUIRED", "Write blocked: only disposable Slot 3 permits gameplay writes"
 		end
 		local g = get_live_game()
 		if not g then
@@ -407,6 +421,7 @@ function BridgeCore.create(config)
 		M.tracker.run_start_tick_ts = nil
 		M.tracker.was_paused = true
 		M.tracker.last_auto_pause = nil
+		M.tracker.other_pause_reasons = nil
 		M._microstep_depth = 0
 		clear_events()
 		if reason then
@@ -791,6 +806,23 @@ function BridgeCore.create(config)
 		return cnt
 	end
 
+	local function menu_allows_sale(e, menu_items)
+		if e.tower.can_be_sold == true and type(menu_items) == "table" then
+			for _, item in ipairs(menu_items) do
+				if type(item) == "table" and item.action == "tw_sell" then
+					return true
+				end
+			end
+		end
+		return false
+	end
+
+	local function attack_pending(us)
+		-- KR2 consumes new_pos only (game_scripts:4920–4932). KR3's
+		-- non-targeted dragon consumes arg (19297–19306).
+		return us.new_pos ~= nil or (us.ignore_point == true and us.arg ~= nil)
+	end
+
 	local function serialize_tower(e, store, blockers_by_tower)
 		local tower_menus = safe_require("data.tower_menus_data")
 		local entity_db = safe_require("entity_db")
@@ -931,7 +963,7 @@ function BridgeCore.create(config)
 								reason = "TOWER_BLOCKED"
 							elseif us == nil or type(atk) ~= "table" then
 								reason = "ACTION_UNAVAILABLE"
-							elseif (not can_select) or us.arg ~= nil or us.new_pos ~= nil then
+							elseif (not can_select) or attack_pending(us) then
 								reason = "TOWER_BUSY"
 							elseif cd_rem ~= nil and cd_rem > 0.05 then
 								reason = "ON_COOLDOWN"
@@ -1029,7 +1061,7 @@ function BridgeCore.create(config)
 		end
 
 		local spent = finite_num(t.spent) or 0
-		local can_be_sold = (t.can_be_sold == true)
+		local can_be_sold = menu_allows_sale(e, menu_items)
 		local refund_gold = nil
 		if can_be_sold and (not is_holder) and (not constructing) then
 			if (finite_num(store.wave_group_number) or 0) == 0 then
@@ -1145,20 +1177,12 @@ function BridgeCore.create(config)
 		end
 
 		-- 2. Interruptible bosses & click-kill enemies (KR3 enemy_mactans, KR1 eb_jt dying, KR1 enemy_sheep)
+		-- The KR3 interrupt entity has ui, but neither enemy nor health.
+		if tname == "enemy_mactans" and e.ui.clicked ~= true then
+			return { id = e.id, template_name = tname, kind = "boss_interrupt", ready = true, pos = pos }
+		end
 		if e.enemy ~= nil then
 			local dead = (type(e.health) == "table" and e.health.dead == true)
-			if tname == "enemy_mactans" then
-				if (not dead) and e.ui.clicked ~= true then
-					return {
-						id = e.id,
-						template_name = e.template_name,
-						kind = "boss_interrupt",
-						ready = true,
-						pos = pos,
-					}
-				end
-				return nil
-			end
 			if tname == "eb_jt" and e.dying == true and e.ui.clicked ~= true then
 				return {
 					id = e.id,
@@ -1240,7 +1264,7 @@ function BridgeCore.create(config)
 				pos = pos,
 			}
 		end
-		if string.sub(tname, 1, 13) == "puzzle_button" then
+		if string.match(tname, "^indiana_puzzle_button_[abc]$") then
 			return {
 				id = e.id,
 				template_name = e.template_name,
@@ -3497,7 +3521,7 @@ function BridgeCore.create(config)
 		end
 
 		-- Evaluate auto-pause triggers only when enabled and currently unpaused
-		if not M.auto_pause.enabled then
+		if not M.auto_pause.enabled or get_active_slot_idx() ~= 3 then
 			return
 		end
 		if store.paused == true then
@@ -3511,65 +3535,33 @@ function BridgeCore.create(config)
 			M.tracker.was_paused = false
 		end
 
-		local trigger_reason = nil
-		local trigger_detail = nil
-
-		-- 1. life_lost (highest urgency: stop on first life lost)
-		if life_lost_hit ~= nil and M.auto_pause.life_lost then
-			trigger_reason = "life_lost"
-			trigger_detail = life_lost_hit
+		-- Preserve first-match priority. Record other simultaneous matches without
+		-- consuming any edge/latch the original early exit would have skipped.
+		local trigger_reason, trigger_detail, others
+		local function hit(reason, detail)
+			if not detail then return false end
+			if not trigger_reason then
+				trigger_reason, trigger_detail = reason, detail
+				return true
+			end
+			others = others or {}
+			others[#others + 1] = reason
+			return false
 		end
 
-		-- 2. tower_destroyed (Boss destroyed a tower, e.g. KR2 Umbra / KR3 Spider Queen)
-		if not trigger_reason and tower_destroyed_hit ~= nil and M.auto_pause.tower_destroyed then
-			trigger_reason = "tower_destroyed"
-			trigger_detail = tower_destroyed_hit
-		end
+		local cfg = M.auto_pause
+		hit("life_lost", cfg.life_lost and life_lost_hit)
+		hit("tower_destroyed", cfg.tower_destroyed and tower_destroyed_hit)
+		hit("tower_blocked", cfg.tower_blocked and tower_blocked_hit)
+		hit("wave_start", cfg.wave_start and wave_just_started and { wave = wave_just_started })
+		hit("path_activated", cfg.path_activated and path_activated_hit)
+		hit("hero_died", cfg.hero_died and hero_just_died)
+		hit("hero_low_hp", hero_low_hp_hit)
+		hit("hero_ready", cfg.hero_ready and hero_ready_hit)
+		hit("hero_level_up", cfg.hero_level_up and hero_level_up_hit)
 
-		-- 3. tower_blocked (Boss/enemy froze, webbed, or cursed a built tower)
-		if not trigger_reason and tower_blocked_hit ~= nil and M.auto_pause.tower_blocked then
-			trigger_reason = "tower_blocked"
-			trigger_detail = tower_blocked_hit
-		end
-
-		-- 4. wave_start
-		if not trigger_reason and wave_just_started ~= nil and M.auto_pause.wave_start then
-			trigger_reason = "wave_start"
-			trigger_detail = { wave = wave_just_started }
-		end
-
-		-- 3. path_activated
-		if not trigger_reason and path_activated_hit ~= nil and M.auto_pause.path_activated then
-			trigger_reason = "path_activated"
-			trigger_detail = path_activated_hit
-		end
-
-		-- 4. hero_died
-		if not trigger_reason and hero_just_died ~= nil and M.auto_pause.hero_died then
-			trigger_reason = "hero_died"
-			trigger_detail = hero_just_died
-		end
-
-		-- 5. hero_low_hp
-		if not trigger_reason and hero_low_hp_hit ~= nil then
-			trigger_reason = "hero_low_hp"
-			trigger_detail = hero_low_hp_hit
-		end
-
-		-- 5b. hero_ready (single-shot recovery edge after dropping <0.45 -> >=0.85)
-		if not trigger_reason and hero_ready_hit ~= nil and M.auto_pause.hero_ready then
-			trigger_reason = "hero_ready"
-			trigger_detail = hero_ready_hit
-		end
-
-		-- 5c. hero_level_up (optional pause trigger; event is always logged in event_log)
-		if not trigger_reason and hero_level_up_hit ~= nil and M.auto_pause.hero_level_up then
-			trigger_reason = "hero_level_up"
-			trigger_detail = hero_level_up_hit
-		end
-
-		-- 6 & 7. new_enemy_type & two-tier leak_danger (warning + critical, optional ETA)
-		if not trigger_reason and (M.auto_pause.new_enemy_type or M.auto_pause.leak_danger) and type(store.entities) == "table" then
+		if (cfg.new_enemy_type or cfg.leak_danger) and type(store.entities) == "table" then
+			local consume_edges = not trigger_reason
 			local warn_nodes = finite_num(M.auto_pause.leak_danger_nodes) or 30
 			local crit_nodes = finite_num(M.auto_pause.leak_critical_nodes) or 10
 			if crit_nodes > warn_nodes then
@@ -3577,20 +3569,20 @@ function BridgeCore.create(config)
 			end
 			local crit_eta = finite_num(M.auto_pause.leak_critical_eta) or 0
 			local best_leak = nil
+			local new_type = nil
 
 			for _, e in pairs(store.entities) do
 				if type(e) == "table" and e.enemy ~= nil then
 					local dead = (type(e.health) == "table" and e.health.dead == true)
 					if not dead then
 						local tname = e.template_name
-						if M.auto_pause.new_enemy_type and type(tname) == "string" and not M.tracker.seen_enemy_types[tname] then
-							M.tracker.seen_enemy_types[tname] = true
-							if not trigger_reason then
-								trigger_reason = "new_enemy_type"
-								trigger_detail = { template_name = tname, enemy_id = e.id }
+						if type(tname) == "string" then
+							if not new_type and M.auto_pause.new_enemy_type and not M.tracker.seen_enemy_types[tname] then
+								new_type = { template_name = tname, enemy_id = e.id }
 							end
-						elseif type(tname) == "string" then
-							M.tracker.seen_enemy_types[tname] = true
+							if consume_edges then
+								M.tracker.seen_enemy_types[tname] = true
+							end
 						end
 
 						if M.auto_pause.leak_danger and e.id ~= nil then
@@ -3598,7 +3590,7 @@ function BridgeCore.create(config)
 							local prev_tier = M.tracker.leak_alert_tier[e.id] or 0
 							-- Re-arm if enemy was teleported well behind the warning threshold
 							if to_goal ~= nil and to_goal > (warn_nodes + 5) and prev_tier > 0 then
-								M.tracker.leak_alert_tier[e.id] = nil
+								if consume_edges then M.tracker.leak_alert_tier[e.id] = nil end
 								prev_tier = 0
 							end
 							local eta_sec = nil
@@ -3630,53 +3622,34 @@ function BridgeCore.create(config)
 				end
 			end
 
-			if not trigger_reason and best_leak ~= nil then
+			hit("new_enemy_type", new_type)
+			if best_leak and hit("leak_danger", {
+				enemy_id = best_leak.enemy_id,
+				template_name = best_leak.template_name,
+				nodes_to_goal = best_leak.to_goal,
+				tier = best_leak.tier == 2 and "critical" or "warning",
+				eta_sec = best_leak.eta_sec,
+			}) then
 				M.tracker.leak_alert_tier[best_leak.enemy_id] = best_leak.tier
-				trigger_reason = "leak_danger"
-				trigger_detail = {
-					enemy_id = best_leak.enemy_id,
-					template_name = best_leak.template_name,
-					nodes_to_goal = best_leak.to_goal,
-					tier = (best_leak.tier == 2) and "critical" or "warning",
-				}
-				if best_leak.eta_sec ~= nil then
-					trigger_detail.eta_sec = best_leak.eta_sec
-				end
 			end
 		end
 
-		-- 8. next_wave_ready (edge-triggered once per wave > 1)
-		if not trigger_reason and next_wave_ready_hit ~= nil and M.auto_pause.next_wave_ready then
-			trigger_reason = "next_wave_ready"
-			trigger_detail = next_wave_ready_hit
-		end
-
-		-- 9. build_complete (edge-triggered when build_animation finishes)
-		if not trigger_reason and build_complete_hit ~= nil and M.auto_pause.build_complete then
-			trigger_reason = "build_complete"
-			trigger_detail = build_complete_hit
-		end
-
-		-- 10. gold_threshold (armed latch prevents infinite re-pause until gold drops below threshold or reconfigured)
-		if not trigger_reason and gold_thresh > 0 and M.tracker.gold_threshold_armed and cur_gold >= gold_thresh then
+		hit("next_wave_ready", cfg.next_wave_ready and next_wave_ready_hit)
+		hit("build_complete", cfg.build_complete and build_complete_hit)
+		if gold_thresh > 0 and M.tracker.gold_threshold_armed and cur_gold >= gold_thresh
+			and hit("gold_threshold", { gold = cur_gold, threshold = gold_thresh }) then
 			M.tracker.gold_threshold_armed = false
-			trigger_reason = "gold_threshold"
-			trigger_detail = { gold = cur_gold, threshold = gold_thresh }
 		end
-
-		-- 11. max_run_seconds (simulation clock tick_ts)
-		local max_run = finite_num(M.auto_pause.max_run_seconds) or 0
-		if not trigger_reason and max_run > 0 then
-			local elapsed = now_tick_ts - (M.tracker.run_start_tick_ts or now_tick_ts)
-			if elapsed >= max_run then
-				trigger_reason = "max_run_seconds"
-				trigger_detail = { elapsed_sim_seconds = round2(elapsed), limit = max_run }
-			end
+		local max_run = finite_num(cfg.max_run_seconds) or 0
+		local elapsed = now_tick_ts - (M.tracker.run_start_tick_ts or now_tick_ts)
+		if max_run > 0 and elapsed >= max_run then
+			hit("max_run_seconds", { elapsed_sim_seconds = round2(elapsed), limit = max_run })
 		end
 
 		if trigger_reason then
 			store.paused = true
 			M.tracker.was_paused = true
+			M.tracker.other_pause_reasons = others
 			M.tracker.last_auto_pause = {
 				reason = trigger_reason,
 				detail = trigger_detail,
@@ -3975,6 +3948,9 @@ function BridgeCore.create(config)
 			notification_open = is_notification_open(g),
 			gui_hidden = is_gui_hidden(g),
 			event_seq = M.event_log.next_seq - 1,
+			event_epoch = M.event_log.epoch,
+			dropped_events = M.event_log.dropped > 0 and M.event_log.dropped or nil,
+			other_pause_reasons = M.tracker.other_pause_reasons,
 			last_auto_pause = M.tracker.last_auto_pause,
 			auto_pause_config = get_auto_pause_config_copy(),
 		}
@@ -4033,30 +4009,42 @@ function BridgeCore.create(config)
 
 	local function handle_get_events(params)
 		params = type(params) == "table" and params or {}
-		local since_seq = finite_num(params.since_seq) or 0
-		local limit = finite_num(params.limit) or 100
-		if limit < 1 then
-			limit = 1
-		elseif limit > EVENT_LOG_CAPACITY then
-			limit = EVENT_LOG_CAPACITY
+		local log = M.event_log
+		local since_seq = math.max(0, math.floor(finite_num(params.since_seq) or 0))
+		local limit = math.max(1, math.min(EVENT_REPLAY, math.floor(finite_num(params.limit) or 100)))
+		if params.event_epoch ~= nil and params.event_epoch ~= log.epoch then
+			return err_resp("BATTLE_CHANGED", "Event stream reset during retrieval")
 		end
-
-		local out = {}
-		for _, ev in ipairs(M.event_log.items) do
-			if ev.seq > since_seq then
-				table.insert(out, ev)
-				if #out >= limit then
-					break
-				end
+		-- A replay cursor alone never acknowledges delivery.
+		if params.ack_seq ~= nil then
+			local ack = finite_num(params.ack_seq)
+			if params.event_epoch ~= log.epoch or not ack or ack < 0 or ack ~= math.floor(ack)
+				or ack > since_seq or ack >= log.next_seq then
+				return err_resp("INVALID_PARAMS", "Invalid event acknowledgement")
 			end
+			log.acked_seq = math.max(log.acked_seq, ack)
+			if params.limit == 0 then limit = 0 end -- explicit ACK, no read-ahead
+			local keep_from = math.min(log.acked_seq + 1, log.next_seq - EVENT_REPLAY)
+			while log.first_seq < keep_from do
+				log.items[(log.first_seq - 1) % EVENT_LOG_CAPACITY + 1] = nil
+				log.first_seq = log.first_seq + 1
+			end
+		end
+		local out = {}
+		local first = math.max(log.first_seq, since_seq + 1)
+		for seq = first, math.min(log.next_seq - 1, first + limit - 1) do
+			out[#out + 1] = log.items[(seq - 1) % EVENT_LOG_CAPACITY + 1]
 		end
 
 		return {
 			ok = true,
 			data = {
 				events = out,
-				last_seq = M.event_log.next_seq - 1,
-				dropped = M.event_log.dropped,
+				event_epoch = log.epoch,
+				first_seq = log.first_seq,
+				last_seq = log.next_seq - 1,
+				dropped = log.dropped,
+				dropped_events = log.dropped,
 			},
 		}
 	end
@@ -4066,9 +4054,9 @@ function BridgeCore.create(config)
 		if type(params.paused) ~= "boolean" then
 			return err_resp("INVALID_PARAMS", "Field 'paused' must be a boolean")
 		end
-		local g = get_live_game()
-		if not is_in_active_battle(g) then
-			return err_resp("NOT_IN_BATTLE", "Cannot change pause state outside an active battle")
+		local ok_w, code_w, msg_w, g = M.assert_write_allowed({ allow_pause_menu = true, allow_gui_hidden = true })
+		if not ok_w then
+			return err_resp(code_w, msg_w)
 		end
 		local pause_menu_open = is_pause_menu_open(g)
 		if (not params.paused) and pause_menu_open then
@@ -4096,6 +4084,10 @@ function BridgeCore.create(config)
 	end
 
 	local function handle_configure_auto_pause(params)
+		local ok_w, code_w, msg_w, g = M.assert_write_allowed({ allow_pause_menu = true, allow_gui_hidden = true })
+		if not ok_w then
+			return err_resp(code_w, msg_w)
+		end
 		if type(params) ~= "table" then
 			return err_resp("INVALID_PARAMS", "Params must be a JSON object")
 		end
@@ -4168,9 +4160,9 @@ function BridgeCore.create(config)
 		end
 		if params.clear_last == true then
 			M.tracker.last_auto_pause = nil
+			M.tracker.other_pause_reasons = nil
 		end
 
-		local g = get_live_game()
 		sync_battle_tracker(g)
 		if is_in_active_battle(g) and not g.store.paused then
 			M.tracker.run_start_tick_ts = finite_num(g.store.tick_ts) or 0
@@ -4539,8 +4531,8 @@ function BridgeCore.create(config)
 		if e.tower_holder ~= nil then
 			return err_resp("CANNOT_SELL_HOLDER", "Cannot sell an empty tower holder")
 		end
-		if e.tower.can_be_sold ~= true then
-			return err_resp("CANNOT_SELL_TOWER", "Tower cannot be sold")
+		if not menu_allows_sale(e, get_tower_menu_items(e)) then
+			return err_resp("CANNOT_SELL_TOWER", "Sale requires can_be_sold and tw_sell in the current menu")
 		end
 
 		local old_id = e.id
@@ -4943,6 +4935,9 @@ function BridgeCore.create(config)
 				ability = info,
 			})
 		end
+		if type(btn.fire) ~= "function" then
+			return err_resp("ABILITY_UNAVAILABLE", "Ability button lacks fire() method")
+		end
 
 		local wx = finite_num(params.x)
 		local wy = finite_num(params.y)
@@ -4979,10 +4974,12 @@ function BridgeCore.create(config)
 				valid = true
 			end
 			if not valid and type(store.level) == "table" and type(store.level.fn_can_power) == "function" then
-				local ok_fn, res = pcall(store.level.fn_can_power, store.level, gui_p1, make_vec(wx, wy))
-				if ok_fn and res then
-					valid = true
+				-- Native GUI short-circuit order. KR3 L17 commits got_thunder here.
+				local ok_fn, res = pcall(store.level.fn_can_power, store.level, store, gui_p1, make_vec(wx, wy))
+				if not ok_fn then
+					return err_resp("INTERNAL_ERROR", "fn_can_power error: " .. tostring(res))
 				end
+				valid = res
 			end
 			if not valid and type(GR) == "table" and type(GR.cell_is) == "function" and t_water then
 				valid = GR:cell_is(wx, wy, t_water) == true
@@ -5025,9 +5022,6 @@ function BridgeCore.create(config)
 			end
 		end
 
-		if type(btn.fire) ~= "function" then
-			return err_resp("ABILITY_UNAVAILABLE", "Ability button lacks fire() method")
-		end
 		btn:fire(wx, wy)
 		local after_info = inspect_ability(g, spec)
 
@@ -5353,6 +5347,9 @@ function BridgeCore.create(config)
 				action = "buy_tower_soldier",
 				soldier = chosen,
 				settled = settled,
+				settlement = settled and "settled" or "pending",
+				expected_cost = price,
+				pending_reason = not settled and "Awaiting native soldier registration and charge; observe before ordering again" or nil,
 				pulse_ticks = pulse_ticks,
 				cost = gold_before - gold_after,
 				gold = gold_after,
@@ -5429,7 +5426,7 @@ function BridgeCore.create(config)
 		if type(e.ui) == "table" and e.ui.can_select == false then
 			return err_resp("TOWER_BUSY", "Tower special unit is currently busy/in-flight (ui.can_select == false)")
 		end
-		if us.arg ~= nil or us.new_pos ~= nil then
+		if attack_pending(us) then
 			return err_resp("TOWER_BUSY", "Tower already has a pending attack order")
 		end
 
@@ -5487,9 +5484,12 @@ function BridgeCore.create(config)
 			us.arg = chosen_idx
 		end
 
-		local pulse_ticks, settled = pulse_sim_ticks(g, 2, function()
-			return us.arg == nil and us.new_pos == nil
+		local pulse_ticks = pulse_sim_ticks(g, 2, function()
+			-- KR3 updates can_select on the iteration AFTER clearing arg and
+			-- charging gold. Let that gate close before accepting another order.
+			return not attack_pending(us) and (needs_point or (e.ui and e.ui.can_select == false))
 		end)
+		local settled = not attack_pending(us)
 		local gold_after = finite_num(store.player_gold) or 0
 
 		local resp_data = {
@@ -5497,6 +5497,9 @@ function BridgeCore.create(config)
 			attack_index = chosen_idx,
 			needs_point = needs_point,
 			settled = settled,
+			settlement = settled and "settled" or "pending",
+			expected_cost = price,
+			pending_reason = not settled and "Awaiting native attack and charge; observe before ordering again" or nil,
 			pulse_ticks = pulse_ticks,
 			cost = gold_before - gold_after,
 			gold = gold_after,
@@ -5695,13 +5698,30 @@ function BridgeCore.create(config)
 				error = { code = "UNKNOWN_COMMAND", message = "Unsupported command: " .. tostring(req.cmd) },
 			}
 		end
+		local write = req.cmd ~= "ping" and req.cmd ~= "get_state" and req.cmd ~= "get_events"
+			and req.cmd ~= "configure_auto_pause"
+		local g = write and get_live_game()
+		local store = g and g.store
+		local gold_before = store and finite_num(store.player_gold)
 		local ok, resp = pcall(handler, req.params)
 		if not ok then
-			return {
-				ok = false,
-				id = req.id,
-				error = { code = "INTERNAL_ERROR", message = tostring(resp) },
+			resp = err_resp("INTERNAL_ERROR", tostring(resp))
+		end
+		if store then
+			-- Timestamp each command on the simulation thread, including failed
+			-- orders and paused microsteps. No extra get_state round trips.
+			local receipt = {
+				tick = finite_num(store.tick), tick_ts = finite_num(store.tick_ts),
+				event_seq = M.event_log.next_seq - 1,
+				wave = finite_num(store.wave_group_number),
+				gold_before = gold_before, gold_after = finite_num(store.player_gold),
 			}
+			if resp.ok then
+				resp.data.receipt = receipt
+			else
+				resp.error.detail = resp.error.detail or {}
+				resp.error.detail.receipt = receipt
+			end
 		end
 		resp.id = req.id
 		return resp
