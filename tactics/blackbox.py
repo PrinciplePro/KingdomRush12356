@@ -20,7 +20,7 @@ class BlackboxRecorder:
     def __init__(
         self,
         *,
-        game_id: str = "kr3",
+        game_id: str = "unknown",
         level_idx: int = 0,
         level_mode: int = 1,
         level_difficulty: int = 2,

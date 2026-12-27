@@ -78,6 +78,7 @@ class TestBridgeClientWriteMethods(unittest.TestCase):
                 self.assertEqual(c.move_hero(150, 250, hero_id=10), {"echo_cmd": "move_hero"})
                 self.assertEqual(c.cast_ability("power_1", x=300, y=400), {"echo_cmd": "cast_ability"})
                 self.assertEqual(c.send_next_wave(), {"echo_cmd": "send_next_wave"})
+                self.assertEqual(c.dismiss_notification(), {"echo_cmd": "dismiss_notification"})
                 self.assertEqual(c.restart_level(), {"echo_cmd": "restart_level"})
 
             cmds = [r["cmd"] for r in received]
@@ -92,6 +93,7 @@ class TestBridgeClientWriteMethods(unittest.TestCase):
                     "move_hero",
                     "cast_ability",
                     "send_next_wave",
+                    "dismiss_notification",
                     "restart_level",
                 ],
             )
@@ -535,18 +537,22 @@ local function make_power_btn(slot, mode)
     return {{
         mode = mode,
         cooldown_time = 30,
-        start_ts = 0,
+        start_ts = nil,
+        cooldown_view = {{ start_ts = nil }},
         _disabled = false,
         is_disabled = function(self) return self._disabled or self.mode == "locked" or self.mode == "cooldown" end,
         fire = function(self, wx, wy)
             self.mode = "cooldown"
-            self.start_ts = game.store.ts
+            -- Match real KR3 game_gui.lua P#112 L1895: cooldown start_ts lives on cooldown_view, not btn!
+            self.cooldown_view.start_ts = game.store.ts
             table.insert(power_fired, {{ slot = slot, x = wx, y = wy }})
         end,
     }}
 end
 
 local restart_calls = 0
+local noti_hide_calls = 0
+local noti_last_arg = "__unset__"
 local bridge = nil
 
 local function build_fresh_store()
@@ -567,7 +573,11 @@ local function build_fresh_store()
         tick_length = 1 / 60,
         paused = true,
         game_outcome = nil,
-        locked_towers = {{ "tower_build_locked" }},
+        -- REAL KR3 Stage 2 Campaign puts locked_towers on store.level.locked_towers (store.locked_towers is nil)!
+        level = {{
+            locked_towers = {{ "tower_archer_3", "tower_barrack_3", "tower_mage_3", "tower_rock_thrower_3", "tower_build_locked" }},
+        }},
+        locked_towers = nil,
         entities = {{ [1] = holder1, [2] = barrack_l1, [3] = barrack_l3, [4] = archer_l4, [10] = hero_ent }},
     }}
     return st
@@ -580,7 +590,18 @@ game = {{
 game.simulation = make_sim(game.store)
 game.game_gui = {{
     pauseview = {{ hidden = true }},
-    notiview = {{ hidden = true }},
+    notiview = {{
+        hidden = true,
+        hide = function(self, no_transition)
+            noti_hide_calls = noti_hide_calls + 1
+            noti_last_arg = no_transition
+            -- Match real KR3 NotificationView:hide() (P#232 L4455): sets store.paused = false
+            game.store.paused = false
+            if not no_transition then
+                self.hidden = true
+            end
+        end,
+    }},
     heroes = {{ {{ hero_id = 10 }} }},
     entity_by_id = function(self, id) return game.store.entities[id] end,
     list_heroes = function(self)
@@ -591,9 +612,10 @@ game.game_gui = {{
         end
         return out
     end,
-    power_1 = make_power_btn(1, "default"),
-    power_2 = make_power_btn(2, "default"),
-    power_3 = make_power_btn(3, "default"),
+    -- Match real KR3 Stage 2 W1 unlock_user_power_handler: sets mode = "unlocked"
+    power_1 = make_power_btn(1, "unlocked"),
+    power_2 = make_power_btn(2, "unlocked"),
+    power_3 = make_power_btn(3, "unlocked"),
     restart_game = function(self)
         restart_calls = restart_calls + 1
         game.store = build_fresh_store()
@@ -610,18 +632,22 @@ director = {{ active_item = game }}
 bridge = assert(dofile("{adapter_path_lua}"))
 assert(bridge:init() == true and bind_count == 1)
 
--- Verify next_wave_group_ready table fix in get_state!
+-- Verify next_wave_group_ready table fix AND mode="unlocked" abilities in get_state!
 local s0 = bridge.dispatch_request({{ id = 1, cmd = "get_state" }})
 assert(s0.ok and s0.data.battle.next_wave_group_ready == true, "table next_wave_group_ready must map to true")
-assert(s0.data.abilities[1].usable == true and s0.data.abilities[1].target_mode == "point")
-assert(s0.data.abilities[3].usable == true and s0.data.abilities[3].controller_name == "hero_elves_archer_ultimate")
+assert(s0.data.abilities[1].usable == true and s0.data.abilities[1].mode == "unlocked" and s0.data.abilities[1].target_mode == "point")
+assert(s0.data.abilities[2].usable == true and s0.data.abilities[2].mode == "unlocked")
+assert(s0.data.abilities[3].usable == true and s0.data.abilities[3].mode == "unlocked" and s0.data.abilities[3].controller_name == "hero_elves_archer_ultimate")
 
--- 1. Slot 1 hard redline blocks ALL write commands including restart_level
+-- 1. Slot 1 hard redline blocks ALL write commands including dismiss_notification and restart_level
 mock_storage.active_slot_idx = 1
-for _, cmd in ipairs({{ "build_tower", "upgrade_tower", "buy_tower_power", "sell_tower", "set_rally_point", "move_hero", "cast_ability", "send_next_wave", "restart_level" }}) do
+game.game_gui.notiview.hidden = false
+for _, cmd in ipairs({{ "build_tower", "upgrade_tower", "buy_tower_power", "sell_tower", "set_rally_point", "move_hero", "cast_ability", "send_next_wave", "dismiss_notification", "restart_level" }}) do
     local r = bridge.dispatch_request({{ id = 2, cmd = cmd, params = {{ holder_id = "31", template = "tower_build_barrack", power = "burst", x = 200, y = 250, ability_id = "power_1" }} }})
     assert(r.ok == false and r.error.code == "SLOT_1_PROTECTED", "Slot 1 must block " .. cmd)
 end
+assert(noti_hide_calls == 0, "Slot 1 guard must prevent notiview:hide()")
+game.game_gui.notiview.hidden = true
 mock_storage.active_slot_idx = 3
 
 -- 2. ESC pause menu open blocks gameplay writes (but allows restart_level)
@@ -660,6 +686,18 @@ assert(r_amb.ok == false and r_amb.error.code == "AMBIGUOUS_UPGRADE")
 local r_up = bridge.dispatch_request({{ id = 9, cmd = "upgrade_tower", params = {{ holder_id = "33" }} }})
 assert(r_up.ok == true and r_up.data.settled == true and r_up.data.cost == 110 and r_up.data.gold == 420)
 assert(r_up.data.tower.level == 2 and r_up.data.tower.template_name == "tower_barrack_2")
+-- Stage 2 lock: L2 tower must NOT expose L3/L4 in upgrade_options and must reject upgrade_tower with UPGRADE_LOCKED!
+assert(#r_up.data.tower.upgrade_options == 0, "Stage 2 locked tower_barrack_3 must be filtered out of upgrade_options")
+local s_l2 = bridge.dispatch_request({{ id = 901, cmd = "get_state" }})
+local found_h33 = nil
+for _, tw in ipairs(s_l2.data.towers) do
+    if tostring(tw.holder_id) == "33" then found_h33 = tw end
+end
+assert(found_h33 ~= nil and #found_h33.upgrade_options == 0, "get_state must omit locked L3 upgrade option")
+local r_up_auto_lk = bridge.dispatch_request({{ id = 902, cmd = "upgrade_tower", params = {{ holder_id = "33" }} }})
+assert(r_up_auto_lk.ok == false and r_up_auto_lk.error.code == "UPGRADE_LOCKED", "auto upgrade to locked L3 must fail with UPGRADE_LOCKED")
+local r_up_exp_lk = bridge.dispatch_request({{ id = 903, cmd = "upgrade_tower", params = {{ holder_id = "33", template = "tower_barrack_3" }} }})
+assert(r_up_exp_lk.ok == false and r_up_exp_lk.error.code == "UPGRADE_LOCKED", "explicit upgrade to locked L3 must fail with UPGRADE_LOCKED")
 
 -- 5. buy_tower_power: level 0->1 (price_base=200), level 1->2 (price_inc=150), level 2 maxed -> POWER_MAXED, insufficient gold
 local r_bp1 = bridge.dispatch_request({{ id = 10, cmd = "buy_tower_power", params = {{ holder_id = "37", power = "burst" }} }})
@@ -703,13 +741,33 @@ assert(r_hm2.ok == false and r_hm2.error.code == "UNREACHABLE_TARGET")
 local r_hm3 = bridge.dispatch_request({{ id = 21, cmd = "move_hero", params = {{ x = 250, y = 320 }} }})
 assert(r_hm3.ok == true and hero_ent.nav_rally.new == true and hero_ent.nav_rally.pos.x == 250)
 
--- 9. cast_ability: power_1 cliff rejected + water allowed, power_2 off-road rejected + road allowed,
---    power_3 hero dead rejected, hero absent rejected, valid cast -> enters cooldown -> ABILITY_COOLDOWN!
+-- Verify locked & _disabled ability states before casting
+game.game_gui.power_1.mode = "locked"
+local s_ab_lk = bridge.dispatch_request({{ id = 211, cmd = "get_state" }})
+assert(s_ab_lk.data.abilities[1].usable == false and s_ab_lk.data.abilities[1].unusable_reason == "ABILITY_LOCKED")
+local r_p1lk = bridge.dispatch_request({{ id = 212, cmd = "cast_ability", params = {{ ability_id = "power_1", x = 750, y = 300 }} }})
+assert(r_p1lk.ok == false and r_p1lk.error.code == "ABILITY_LOCKED")
+
+game.game_gui.power_1.mode = "unlocked"
+game.game_gui.power_1._disabled = true
+local s_ab_dis = bridge.dispatch_request({{ id = 213, cmd = "get_state" }})
+assert(s_ab_dis.data.abilities[1].usable == false and s_ab_dis.data.abilities[1].unusable_reason == "ABILITY_DISABLED")
+local r_p1dis = bridge.dispatch_request({{ id = 214, cmd = "cast_ability", params = {{ ability_id = "power_1", x = 750, y = 300 }} }})
+assert(r_p1dis.ok == false and r_p1dis.error.code == "ABILITY_DISABLED")
+game.game_gui.power_1._disabled = false
+
+-- 9. cast_ability: power_1 cliff rejected + water allowed (from mode="unlocked"), cooldown_view.start_ts tracked accurately,
+--    power_2 off-road rejected + road allowed, power_3 hero dead rejected, hero absent rejected!
 local r_p1c = bridge.dispatch_request({{ id = 22, cmd = "cast_ability", params = {{ ability_id = "power_1", x = -10, y = 300 }} }})
 assert(r_p1c.ok == false and r_p1c.error.code == "INVALID_TERRAIN")
 
 local r_p1w = bridge.dispatch_request({{ id = 23, cmd = "cast_ability", params = {{ ability_id = "power_1", x = 750, y = 300 }} }})
 assert(r_p1w.ok == true and r_p1w.data.ability.mode == "cooldown" and r_p1w.data.ability.usable == false)
+
+game.store.ts = game.store.ts + 10.0
+local s_p1cd = bridge.dispatch_request({{ id = 231, cmd = "get_state" }})
+assert(s_p1cd.data.abilities[1].cooldown_remaining == 20, "cooldown_remaining must read cooldown_view.start_ts")
+assert(s_p1cd.data.abilities[1].unusable_reason == "ABILITY_COOLDOWN")
 
 local r_p1cd = bridge.dispatch_request({{ id = 24, cmd = "cast_ability", params = {{ ability_id = "power_1", x = 750, y = 300 }} }})
 assert(r_p1cd.ok == false and r_p1cd.error.code == "ABILITY_COOLDOWN")
@@ -749,6 +807,17 @@ local r_w1 = bridge.dispatch_request({{ id = 34, cmd = "send_next_wave" }})
 assert(r_w1.ok == true and r_w1.data.wave_group_number == 1 and r_w1.data.settled == true)
 local r_w2 = bridge.dispatch_request({{ id = 35, cmd = "send_next_wave" }})
 assert(r_w2.ok == false and r_w2.error.code == "WAVE_NOT_READY")
+
+-- 10b. dismiss_notification: closed -> NO_NOTIFICATION_OPEN; open -> calls notiview:hide() with NO args & keeps paused
+local r_dn_closed = bridge.dispatch_request({{ id = 36, cmd = "dismiss_notification" }})
+assert(r_dn_closed.ok == false and r_dn_closed.error.code == "NO_NOTIFICATION_OPEN")
+
+game.game_gui.notiview.hidden = false
+game.store.paused = true
+local r_dn_open = bridge.dispatch_request({{ id = 37, cmd = "dismiss_notification" }})
+assert(r_dn_open.ok == true, "dismiss_notification should succeed when open")
+assert(noti_hide_calls == 1 and noti_last_arg == nil, "notiview:hide() must be called with NO arguments")
+assert(r_dn_open.data.notification_open == false and r_dn_open.data.paused == true and game.store.paused == true, "keep_paused must restore paused=true")
 
 -- 11. restart_level via TCP socket: reply flushes FIRST, restart runs on NEXT update(),
 --     socket stays bound (bind_count == 1), client stays connected, tracker fully reset, allowed even on game_outcome!

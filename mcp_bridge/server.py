@@ -53,7 +53,7 @@ def create_server(
     mcp = MCPServer(
         name="kingdom-rush-tactics",
         instructions=(
-            "Tactical companion for Kingdom Rush (KR3 Origins). "
+            "Tactical companion for Kingdom Rush (KR1 / KR2 Frontiers / KR3 Origins). "
             "Use observe() to inspect battlefield digest (set include_map=True for 2D overlay), "
             "inspect() for tower topology / stage notes / blackbox attribution, "
             "act(orders) for fail-fast native gameplay actions while paused, and "
@@ -65,7 +65,7 @@ def create_server(
         name="observe",
         description=(
             "Read a compact tactical digest of the current battle (lane pressure, top threats, 1s lead strike "
-            "clusters, choke slots, affordable build/upgrade/power options, heroes, abilities, and incremental events). "
+            "clusters, choke slots, affordable build/upgrade/power options, heroes, abilities, notification_open, and incremental events). "
             "Set include_map=True to also return a native 2D tactical overlay image (<=1024px) saved to latest_overlay.png."
         ),
     )
@@ -112,7 +112,7 @@ def create_server(
         description=(
             "Execute 1 or more native gameplay write orders sequentially (Fail-Fast on first error). "
             "Allowed cmds: build_tower, upgrade_tower, buy_tower_power, sell_tower, set_rally_point, "
-            "move_hero, cast_ability, send_next_wave, restart_level, set_paused. "
+            "move_hero, cast_ability, send_next_wave, dismiss_notification, restart_level, set_paused. "
             "Optional adjustments: short factual notes to attach to stage notes on restart."
         ),
     )

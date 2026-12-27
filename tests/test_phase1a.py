@@ -580,7 +580,12 @@ class TestLaunchWrapperCmd(unittest.TestCase):
             check=True,
         )
         parsed = json.loads(res.stdout.strip())
-        expected_lua_path = str(REPO_ROOT / "adapters" / "kr3") + r"\?.lua;;"
+        expected_lua_path = (
+            str(REPO_ROOT / "adapters" / "kr3")
+            + r"\?.lua;"
+            + str(REPO_ROOT / "adapters" / "love2d_common")
+            + r"\?.lua;;"
+        )
         self.assertEqual(parsed["lua_path"], expected_lua_path)
         self.assertEqual(parsed["argv"], ["-custom_script", "kr_ai_bridge", "-windowed"])
 

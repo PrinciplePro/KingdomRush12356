@@ -32,6 +32,7 @@ ALLOWED_ACT_COMMANDS: frozenset[str] = frozenset(
         "move_hero",
         "cast_ability",
         "send_next_wave",
+        "dismiss_notification",
         "restart_level",
         "set_paused",
     }
@@ -102,7 +103,7 @@ class TacticalSession:
         if not isinstance(battle, dict):
             return None
         return (
-            str(state.get("game") or "kr3"),
+            str(state.get("game") or "unknown"),
             battle.get("level_idx"),
             battle.get("level_mode"),
             battle.get("level_difficulty"),
@@ -112,7 +113,7 @@ class TacticalSession:
         battle = state.get("battle") or {}
         self._battle_key = self._extract_battle_key(state)
         self._recorder = BlackboxRecorder(
-            game_id=str(state.get("game") or "kr3"),
+            game_id=str(state.get("game") or "unknown"),
             level_idx=int(battle.get("level_idx") or 0),
             level_mode=int(battle.get("level_mode") or 1),
             level_difficulty=int(battle.get("level_difficulty") or 2),
@@ -198,7 +199,7 @@ class TacticalSession:
         if not isinstance(battle, dict) or battle.get("level_idx") is None:
             return None
         return load_note(
-            str(state.get("game") or "kr3"),
+            str(state.get("game") or "unknown"),
             int(battle["level_idx"]),
             int(battle.get("level_mode") or 1),
             int(battle.get("level_difficulty") or 2),
@@ -395,6 +396,17 @@ class TacticalSession:
             return last_state
         raise BridgeConnectionError("Timed out waiting for level to reload after restart_level")
 
+    def _wait_after_dismiss_notification(self, *, timeout_sec: float = 1.5) -> dict[str, Any]:
+        deadline = time.monotonic() + timeout_sec
+        last_state: dict[str, Any] = {}
+        while time.monotonic() < deadline:
+            time.sleep(0.05)
+            st = self._call_bridge("get_state", allow_wave_peek=False)
+            last_state = st
+            if not st.get("notification_open"):
+                return st
+        return last_state
+
     def act(
         self,
         orders: list[dict[str, Any]],
@@ -466,6 +478,11 @@ class TacticalSession:
                 self._recorder.record_action(cmd, params, ok=True)
             results.append({"step": idx, "cmd": cmd, "data": resp})
 
+            if cmd == "dismiss_notification" and resp.get("notification_open"):
+                st_closed = self._wait_after_dismiss_notification()
+                results[-1]["data"]["notification_open"] = bool(st_closed.get("notification_open"))
+                results[-1]["data"]["paused"] = bool(st_closed.get("paused"))
+
             if cmd == "restart_level":
                 st_fresh = self._wait_after_restart(pre_tick=pre_tick, pre_wave=pre_wave)
                 results[-1]["restarted_battle"] = {
@@ -473,6 +490,7 @@ class TacticalSession:
                     "wave": (st_fresh.get("battle") or {}).get("wave_group_number"),
                     "gold": (st_fresh.get("battle") or {}).get("gold"),
                     "lives": (st_fresh.get("battle") or {}).get("lives"),
+                    "notification_open": bool(st_fresh.get("notification_open")),
                 }
                 if attribution_on_restart is not None:
                     results[-1]["previous_run_attribution"] = attribution_on_restart
@@ -489,6 +507,7 @@ class TacticalSession:
             "wave": battle_after.get("wave_group_number"),
             "tick": battle_after.get("tick"),
             "paused": bool(st_after.get("paused")),
+            "notification_open": bool(st_after.get("notification_open")),
             "results": results,
         }
 

@@ -321,5 +321,8 @@ class KRBridgeClient:
     def send_next_wave(self) -> dict[str, Any]:
         return self.request("send_next_wave")
 
+    def dismiss_notification(self, *, keep_paused: bool = True) -> dict[str, Any]:
+        return self.request("dismiss_notification", {"keep_paused": bool(keep_paused)})
+
     def restart_level(self) -> dict[str, Any]:
         return self.request("restart_level")

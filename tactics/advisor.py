@@ -22,6 +22,7 @@ def summarize_state(
             "in_battle": False,
             "active_slot_idx": state.get("active_slot_idx"),
             "slot_1_protected": state.get("slot_1_protected"),
+            "notification_open": bool(state.get("notification_open")),
         }
 
     battle = state.get("battle") or {}

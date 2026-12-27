@@ -197,6 +197,7 @@ class _MockBridgeServer:
         self.next_seq: int = 1
         self.received_cmds: list[tuple[str, dict[str, Any]]] = []
         self.unpause_behavior: str = "auto_pause"  # auto_pause | defeat | never_pause | esc_menu | notification
+        self.dismiss_polls_remaining: int = 0
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -255,6 +256,10 @@ class _MockBridgeServer:
                 }
 
             if cmd == "get_state":
+                if self.dismiss_polls_remaining > 0:
+                    self.dismiss_polls_remaining -= 1
+                    if self.dismiss_polls_remaining == 0:
+                        self.state["notification_open"] = False
                 snap = json.loads(json.dumps(self.state))
                 if params.get("allow_wave_peek"):
                     snap["waves_peek"] = [{"wave": 1, "enemies": ["enemy_gnoll_reaver"]}]
@@ -380,6 +385,26 @@ class _MockBridgeServer:
                         t["rally_pos"] = {"x": x, "y": y}
                         return {"id": req_id, "ok": True, "data": {"action": "set_rally_point", "rally_pos": {"x": x, "y": y}}}
                 return {"id": req_id, "ok": False, "error": {"code": "INVALID_TARGET", "message": "Tower not found"}}
+
+            if cmd == "dismiss_notification":
+                if not self.state["notification_open"]:
+                    return {
+                        "id": req_id,
+                        "ok": False,
+                        "error": {"code": "NO_NOTIFICATION_OPEN", "message": "No notification open"},
+                    }
+                self.dismiss_polls_remaining = 2
+                self.state["paused"] = bool(params.get("keep_paused", True))
+                return {
+                    "id": req_id,
+                    "ok": True,
+                    "data": {
+                        "action": "dismiss_notification",
+                        "dismissing": True,
+                        "notification_open": True,
+                        "paused": self.state["paused"],
+                    },
+                }
 
             if cmd == "restart_level":
                 self.state = _make_initial_state()
@@ -645,6 +670,33 @@ class TestPhase3MCPBridge(unittest.TestCase):
         res = self._call("execute", {"max_seconds": 3.0})
         self.assertTrue(res.is_error)
         self.assertEqual(json.loads(res.content[0].text)["error"]["code"], "PAUSE_MENU_OPEN")
+
+    def test_notification_popup_blocks_execute_and_dismiss_notification_recovers(self) -> None:
+        self.mock.state["notification_open"] = True
+
+        r_obs = self._call("observe", {})
+        self.assertFalse(r_obs.is_error)
+        self.assertTrue(json.loads(r_obs.content[0].text)["notification_open"])
+
+        r_exec_blocked = self._call("execute", {"max_seconds": 3.0})
+        self.assertTrue(r_exec_blocked.is_error)
+        self.assertEqual(json.loads(r_exec_blocked.content[0].text)["error"]["code"], "NOTIFICATION_OPEN")
+
+        r_dismiss = self._call("act", {"orders": [{"cmd": "dismiss_notification"}]})
+        self.assertFalse(r_dismiss.is_error)
+        dismiss_data = json.loads(r_dismiss.content[0].text)
+        self.assertFalse(dismiss_data["notification_open"])
+        self.assertFalse(dismiss_data["results"][0]["data"]["notification_open"])
+        self.assertTrue(dismiss_data["paused"])
+
+        self.mock.unpause_behavior = "auto_pause"
+        r_exec_ok = self._call("execute", {"max_seconds": 3.0})
+        self.assertFalse(r_exec_ok.is_error)
+        self.assertEqual(json.loads(r_exec_ok.content[0].text)["stop_reason"], "wave_start")
+
+        r_dismiss_again = self._call("act", {"orders": [{"cmd": "dismiss_notification"}]})
+        self.assertTrue(r_dismiss_again.is_error)
+        self.assertEqual(json.loads(r_dismiss_again.content[0].text)["error"]["code"], "NO_NOTIFICATION_OPEN")
 
     def test_stdio_server_cli_initialize_and_tools_list(self) -> None:
         proc = subprocess.Popen(

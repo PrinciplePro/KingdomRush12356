@@ -115,7 +115,7 @@ def render_tactical_map(
     off_y = hud_h + (map_h - world_h * scale) * 0.5
 
     def w2p(wx: float, wy: float) -> tuple[float, float]:
-        # KR3 game world uses Y-up (0 at bottom); flip vertically to match on-screen view.
+        # Kingdom Rush Love2D world uses Y-up (0 at bottom); flip vertically to match on-screen view.
         px = off_x + (wx - min_x) * scale
         py = off_y + (max_y - wy) * scale
         return (px, py)

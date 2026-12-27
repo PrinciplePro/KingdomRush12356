@@ -235,7 +235,7 @@ def run_smoke(host: str, port: int, check_slot1_hash: bool = True) -> dict[str, 
                 client.upgrade_tower(holder_id=holder_id)
                 raise AssertionError("Expected TOWER_LOCKED / NO_UPGRADE_AVAILABLE when L2 is locked")
             except BridgeCommandError as exc:
-                if exc.code not in ("TOWER_LOCKED", "NO_UPGRADE_AVAILABLE"):
+                if exc.code not in ("TOWER_LOCKED", "UPGRADE_LOCKED", "NO_UPGRADE_AVAILABLE"):
                     raise AssertionError(f"Unexpected error on locked upgrade: {exc.code}") from exc
                 summary["steps"]["upgrade_tower"] = {
                     "mode": "stage_locked_guard_verified",
