@@ -18,6 +18,17 @@ MAX_ADJUSTMENTS_PER_ATTEMPT = 8
 MAX_ADJUSTMENT_CHARS = 80
 
 
+class NoteCorruptedError(ValueError):
+    """The stage note cannot be used. The file is left exactly as found."""
+
+    def __init__(self, path: Path, cause: Exception) -> None:
+        self.path = path
+        super().__init__(f"{path.name} was left untouched and needs repair ({type(cause).__name__}: {cause})")
+
+    def as_error(self) -> dict[str, Any]:
+        return {"code": "NOTE_CORRUPTED", "message": str(self), "path": str(self.path)}
+
+
 def note_path_for(
     game_id: str,
     level_idx: int,
@@ -48,6 +59,16 @@ def _empty_note(game_id: str, level_idx: int, level_mode: int, level_difficulty:
     }
 
 
+def _check_note(note: dict[str, Any], empty: dict[str, Any]) -> None:
+    for field, default in empty.items():
+        if not isinstance(note[field], type(default)):
+            raise TypeError(f"{field} must be {type(default).__name__}")
+    if note["key"] != empty["key"]:
+        raise ValueError(f"key {note['key']} belongs to another stage")
+    note_for_loadout(note, {})
+    _leak_summary([leak for entry in note["attempt_history"] for leak in entry.get("leaks", [])])
+
+
 def load_note(
     game_id: str,
     level_idx: int,
@@ -59,20 +80,29 @@ def load_note(
     path = note_path_for(game_id, level_idx, level_mode, level_difficulty, data_dir=data_dir)
     note = _empty_note(game_id, level_idx, level_mode, level_difficulty)
     if path.is_file():
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        if raw.get("schema_version", 1) == 1:
-            # The old maxima could span many attempts. Even a known last_loadout
-            # cannot tell us which attempt contributed each enemy, path or leak.
-            for field in ("leak_facts", "observed_enemies", "observed_waves"):
-                old = raw.pop(field, None)
-                if old:
-                    raw.setdefault("legacy", {})[field] = old
-            history = raw.get("attempt_history") or []
-            raw["attempt_history"] = history[-MAX_HISTORY_ITEMS:]
-            raw.setdefault("attempts_count", len(history))
-            raw.setdefault("best_stars", max((item.get("stars", 0) for item in history), default=0))
-            raw.pop("schema_version", None)
-        note.update(raw)
+        try:
+            note = _parse_note(path.read_bytes(), note)
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            raise NoteCorruptedError(path, exc) from exc
+    return note
+
+
+def _parse_note(data: bytes, empty: dict[str, Any]) -> dict[str, Any]:
+    raw = json.loads(data.decode("utf-8"))
+    if raw.get("schema_version", 1) == 1:
+        # The old maxima could span many attempts. Even a known last_loadout
+        # cannot tell us which attempt contributed each enemy, path or leak.
+        for field in ("leak_facts", "observed_enemies", "observed_waves"):
+            old = raw.pop(field, None)
+            if old:
+                raw.setdefault("legacy", {})[field] = old
+        history = raw.get("attempt_history") or []
+        raw["attempt_history"] = history[-MAX_HISTORY_ITEMS:]
+        raw.setdefault("attempts_count", len(history))
+        raw.setdefault("best_stars", max((item.get("stars", 0) for item in history), default=0))
+        raw.pop("schema_version", None)
+    note = {**empty, **raw}
+    _check_note(note, empty)
     return note
 
 
@@ -405,7 +435,11 @@ def update_note_from_analysis(
     note["attempts_count"] += 1
     stars = int(analysis.get("stars") or 0)
     note["best_stars"] = max(note["best_stars"], stars)
-    _merge_facts(note, analysis)
+    try:
+        _merge_facts(note, analysis)
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        # Hand-edited facts can parse and still be unusable. Nothing is saved.
+        raise NoteCorruptedError(note_path_for(**analysis["key"], data_dir=data_dir), exc) from exc
 
     loadout = analysis.get("loadout") or {}
     if loadout.get("sig"):

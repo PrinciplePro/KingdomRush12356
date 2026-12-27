@@ -1,7 +1,8 @@
 """Phase 3 end-to-end live smoke verification via the 4-tool MCPServer on disposable Slot 3.
 
 Verifies:
-1. Live KR3 bridge runs `0.3.0-phase2` on disposable Slot 3 (Slot 1 SHA256 untouched before & after).
+1. Live KR3 bridge has the state and event fields the session needs, on disposable Slot 3 (Slot 1 SHA256
+   untouched before & after).
 2. Exact 4-tool MCP surface (`observe`, `inspect`, `act`, `execute`) — zero engine backdoors.
 3. Multimodal `observe(include_map=True)` returns native `ImageContent` (`image/png`, <=1024px)
    with zero Base64 leaked into JSON text, and writes `<data_dir>/latest_overlay.png`.
@@ -13,7 +14,10 @@ Verifies:
    and cleanly resets the battle on the same TCP connection.
 
 Usage:
-    .venv\\Scripts\\python.exe scripts\\smoke_phase3.py --data-dir "D:\\My Coding\\AI-GamePlay-Sandbox\\KingdomRushPlay"
+    .venv\\Scripts\\python.exe scripts\\smoke_phase3.py
+
+Output goes to a new temporary directory. Pass --data-dir only to keep it elsewhere. The restart step
+counts an attempt in the stage note there, so never point it at the real play sandbox.
 """
 
 from __future__ import annotations
@@ -24,6 +28,7 @@ import hashlib
 import json
 import os
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -34,10 +39,10 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from mcp_bridge.server import create_server
+from scripts.smoke_checks import require_fields, require_slot3
 from tactics.bridge_client import DEFAULT_HOST, DEFAULT_PORT, KRBridgeClient
 
 SLOT_1_PATH = Path(os.environ.get("APPDATA", "")) / "kingdom_rush_origins" / "slot_1.lua"
-DEFAULT_SANDBOX_DIR = Path(r"D:\My Coding\AI-GamePlay-Sandbox\KingdomRushPlay")
 
 
 def sha256_file(path: Path) -> str | None:
@@ -84,17 +89,17 @@ async def run_smoke_async(host: str, port: int, data_dir: Path, check_slot1_hash
     # 1. Pre-flight ping & Slot 1 hard safety check
     with KRBridgeClient(host=host, port=port, timeout=5.0) as probe:
         pong = probe.ping()
-    if pong.get("game") != "kr3":
-        raise AssertionError(f"Expected game='kr3', got {pong.get('game')!r}")
-    if not str(pong.get("bridge_version", "")).startswith("0.3."):
-        raise AssertionError(
-            f"Game is running bridge_version={pong.get('bridge_version')!r}; "
-            "close & relaunch Kingdom Rush Origins from Steam to load 0.3.0-phase2!"
-        )
-    if pong.get("active_slot_idx") == 1 or pong.get("slot_1_protected"):
-        raise AssertionError("Refusing to run smoke test on protected Slot 1! Switch to Slot 3 first.")
-    if pong.get("screen") != "game":
-        raise AssertionError(f"Enter a battle on Slot 3 before running smoke_phase3 (current screen={pong.get('screen')!r}).")
+        if pong.get("game") != "kr3":
+            raise AssertionError(f"Expected game='kr3', got {pong.get('game')!r}")
+        require_slot3(pong)
+        if pong.get("screen") != "game":
+            raise AssertionError(
+                f"Enter a battle on Slot 3 before running smoke_phase3 (current screen={pong.get('screen')!r})."
+            )
+        state = probe.get_state()
+        require_fields(pong, state, "get_state", "battle", "towers", "abilities", "paths", "event_seq", "event_epoch")
+        events = probe.get_events(limit=0, event_epoch=state["event_epoch"])
+        require_fields(pong, events, "get_events", "last_seq", "event_epoch")
     summary["ping"] = pong
 
     mcp, sess = create_server(host=host, port=port, data_dir=data_dir)
@@ -351,8 +356,8 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument(
         "--data-dir",
-        default=str(DEFAULT_SANDBOX_DIR),
-        help="Sandbox directory for runs/, notes/, and latest_overlay.png",
+        default=None,
+        help="Directory for runs/, notes/, and latest_overlay.png (default: a new temporary directory)",
     )
     parser.add_argument("--skip-slot1-hash", action="store_true")
     args = parser.parse_args()
@@ -361,7 +366,7 @@ def main() -> int:
         run_smoke_async(
             host=args.host,
             port=args.port,
-            data_dir=Path(args.data_dir),
+            data_dir=Path(args.data_dir or tempfile.mkdtemp(prefix="kr_smoke_")),
             check_slot1_hash=not args.skip_slot1_hash,
         )
     )

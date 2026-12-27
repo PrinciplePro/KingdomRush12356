@@ -4,20 +4,23 @@ from __future__ import annotations
 
 import time
 from copy import deepcopy
+from functools import wraps
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from tactics.advisor import build_loadout_report, summarize_state
 from tactics.blackbox import BlackboxRecorder
 from tactics.bridge_client import (
     BridgeCommandError,
     BridgeConnectionError,
+    BridgeError,
     BridgeProtocolError,
     DEFAULT_HOST,
     DEFAULT_PORT,
     KRBridgeClient,
 )
 from tactics.notes import (
+    NoteCorruptedError,
     append_adjustments,
     build_loadout_fingerprint,
     diff_loadout_against_note,
@@ -94,6 +97,25 @@ GAME_DIR_NAMES: dict[str, str] = {
 }
 
 
+def _keep_run_on_error(tool: Callable[..., Any]) -> Callable[..., Any]:
+    """Record an execute() cut short, and save the run once the game stops answering."""
+
+    @wraps(tool)
+    def wrapper(self: TacticalSession, *args: Any, **kwargs: Any) -> Any:
+        try:
+            return tool(self, *args, **kwargs)
+        except BridgeError as exc:
+            lost = isinstance(exc, BridgeConnectionError)
+            if self._running_config is not None and self._recorder is not None:
+                self._recorder.record_execute(self._running_config, "connection_lost" if lost else "interrupted", None)
+            self._running_config = None
+            if lost:
+                self._save_unsettled_run()
+            raise
+
+    return wrapper
+
+
 class TacticalSession:
     """Manages one persistent bridge connection, run blackbox, dimension-isolated notes, and 4 semantic ops."""
 
@@ -121,6 +143,7 @@ class TacticalSession:
         self._last_event_seq: int = 0
         self._outcome_finalized: bool = False
         self._last_attribution: dict[str, Any] | None = None
+        self._running_config: dict[str, Any] | None = None  # execute() has unpaused, no stop recorded yet
 
     @staticmethod
     def _sanitize_game_id(game_id: Any) -> str:
@@ -150,7 +173,10 @@ class TacticalSession:
         self.runs_dir, self.notes_dir, self.overlay_path = self._resolve_game_dirs(self._active_game_id)
 
     def close(self) -> None:
-        self._client.close()
+        try:
+            self._save_unsettled_run()
+        finally:
+            self._client.close()
 
     def _call_bridge(self, fn_name: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
         """Retry reads only. A lost reply can mean a purchase already went through."""
@@ -198,14 +224,34 @@ class TacticalSession:
         self._outcome_finalized = False
         self._last_attribution = None
 
+    def _save_unsettled_run(self) -> None:
+        """Keep an unfinished run as evidence without counting an attempt. Repeats update the same file."""
+        if self._recorder is None or self._outcome_finalized:
+            return
+        if self._recorder.outcome is not None:
+            self._finalize_run()  # the event stream already delivered the result
+        elif self._recorder.has_progress:
+            self._recorder.save()
+
     def _finalize_run(self, *, adjustments: list[str] | None = None) -> dict[str, Any] | None:
         if self._recorder is None:
             return None
         if self._outcome_finalized:
             if adjustments:
-                if not self._last_attribution or not append_adjustments(
-                    self._recorder.key, self._last_attribution["attempt_id"], adjustments, data_dir=self.notes_dir,
-                ):
+                attribution = self._last_attribution or {}
+                error = attribution.get("note_error")
+                try:
+                    saved = not error and attribution and append_adjustments(
+                        self._recorder.key, attribution["attempt_id"], adjustments, data_dir=self.notes_dir,
+                    )
+                except NoteCorruptedError as exc:
+                    error = exc.as_error()
+                if error:
+                    raise BridgeCommandError(
+                        error["code"], f"Adjustments not saved, retry without them. {error['message']}",
+                        detail={"path": error["path"]},
+                    )
+                if not saved:
                     raise BridgeCommandError("ATTEMPT_NOT_FOUND", "The finalized attempt is no longer retained")
             return self._last_attribution
 
@@ -216,11 +262,18 @@ class TacticalSession:
         run_path = self._recorder.save()
         analysis = self._recorder.analyze()
         _, note_dirs, _ = self._resolve_game_dirs(self._recorder.game_id)
-        note, note_path = update_note_from_analysis(
-            analysis,
-            adjustments=merged_adj or None,
-            data_dir=note_dirs,
-        )
+        note_error: dict[str, Any] | None = None
+        try:
+            note, note_path = update_note_from_analysis(
+                analysis,
+                adjustments=merged_adj or None,
+                data_dir=note_dirs,
+            )
+        except NoteCorruptedError as exc:
+            # The run is on disk. Settle without the note instead of failing on every later call.
+            note, note_path, note_error = {"attempts_count": None}, exc.path, exc.as_error()
+            if merged_adj:
+                note_error["unsaved_adjustments"] = merged_adj
         self._outcome_finalized = True
         self._last_attribution = {
             "attempt_id": note["attempts_count"],
@@ -236,6 +289,8 @@ class TacticalSession:
             "run_file": str(run_path),
             "note_file": str(note_path),
         }
+        if note_error:
+            self._last_attribution["note_error"] = note_error
         return self._last_attribution
 
     def _read_events(self, state: dict[str, Any], cursor: int) -> list[dict[str, Any]]:
@@ -286,10 +341,11 @@ class TacticalSession:
         changed = self._battle_key != key or state_event_seq < self._last_event_seq
         if changed and execution and self._recorder is not None:
             # A manual exit/restart during execute has no old-battle freeze frame.
-            # Preserve its trace without taking the new map's state or updating notes.
+            # Record the stop without taking the new map's state.
             self._recorder.record_execute(execution[0], "left_battle" if key is None else "battle_changed", None)
-            self._recorder.save()
-            execution = None
+            execution = self._running_config = None
+        if changed:
+            self._save_unsettled_run()
 
         if key is None:
             self._battle_key = self._recorder = None
@@ -313,6 +369,7 @@ class TacticalSession:
             self._recorder.record_events(recorded)
             if execution:
                 self._recorder.record_execute(*execution, state)
+                self._running_config = None
             if not replay and new_events:
                 self._last_event_seq = new_events[-1]["seq"]
                 if state.get("event_epoch") is not None:
@@ -349,7 +406,11 @@ class TacticalSession:
         towers = state.get("towers") or []
         paths = state.get("paths") or []
         topo = analyze_tower_topology(towers, paths) if (towers or paths) else None
-        note = self._load_current_note(state)
+        note, note_error = None, None
+        try:
+            note = self._load_current_note(state)
+        except NoteCorruptedError as exc:
+            note_error = exc.as_error()
         digest = summarize_state(state, topology=topo, stage_note=note,
                                  opening_loadout=self._recorder.initial_loadout if self._recorder else None)
         digest["event_seq"] = self._last_event_seq
@@ -357,6 +418,8 @@ class TacticalSession:
         for key in ("dropped_events", "first_available_seq"):
             if state.get(key):
                 digest[key] = state[key]
+        if note_error is not None:
+            digest["note_error"] = note_error
         if attribution is not None:
             digest["attribution"] = attribution
         if extra:
@@ -385,6 +448,7 @@ class TacticalSession:
     # ------------------------------------------------------------------
     # Tool 1: observe
     # ------------------------------------------------------------------
+    @_keep_run_on_error
     def observe(
         self,
         *,
@@ -405,6 +469,7 @@ class TacticalSession:
     # ------------------------------------------------------------------
     # Tool 2: inspect
     # ------------------------------------------------------------------
+    @_keep_run_on_error
     def inspect(
         self,
         *,
@@ -499,7 +564,10 @@ class TacticalSession:
             return {"target": "loadout", **build_loadout_report(state)}
 
         if target_norm == "notes":
-            note = self._load_current_note(state)
+            try:
+                note = self._load_current_note(state)
+            except NoteCorruptedError as exc:
+                raise BridgeCommandError("NOTE_CORRUPTED", str(exc), detail={"path": str(exc.path)}) from exc
             if note is None:
                 raise BridgeCommandError("NOT_IN_BATTLE", "Enter a stage to inspect its dimension-isolated notes")
             opening = self._recorder.initial_loadout if self._recorder else None
@@ -583,6 +651,7 @@ class TacticalSession:
                 return st
         return last_state
 
+    @_keep_run_on_error
     def act(
         self,
         orders: list[dict[str, Any]],
@@ -715,6 +784,7 @@ class TacticalSession:
     # ------------------------------------------------------------------
     # Tool 4: execute (auto-pause + unpause + bounded watchdog wait -> fresh observe digest)
     # ------------------------------------------------------------------
+    @_keep_run_on_error
     def execute(
         self,
         *,
@@ -808,6 +878,7 @@ class TacticalSession:
         for name in ("leak_danger_nodes", "leak_critical_nodes", "leak_critical_eta"):
             if name in effective and effective[name] != config[name]:
                 config.setdefault("effective", {})[name] = effective[name]
+        self._running_config = config
         self._call_bridge("set_paused", False)
 
         # Wall-clock watchdog prevents infinite hang if game minimizes, freezes, or blocks

@@ -106,6 +106,8 @@ class KRBridgeClient:
             try:
                 chunk = self._sock.recv(8192)
             except TimeoutError as exc:
+                # A late reply would otherwise answer the next request.
+                self.close()
                 raise BridgeConnectionError(
                     f"Timed out waiting for response from {self.host}:{self.port}"
                 ) from exc

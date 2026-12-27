@@ -87,6 +87,11 @@ class BlackboxRecorder:
             "level_mode": self.level_mode, "level_difficulty": self.level_difficulty,
         }
 
+    @property
+    def has_progress(self) -> bool:
+        """An order, an advance or an in-wave event. Merely opening a stage is not a run."""
+        return bool(self.actions or self.decisions or any((ev.get("wave") or 0) > 0 for ev in self.events))
+
     def record_state(self, state: dict[str, Any]) -> None:
         self.dropped_events = max(self.dropped_events, int(state.get("dropped_events") or 0))
         if state.get("game"):

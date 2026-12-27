@@ -7,7 +7,8 @@
 ## 0. Confirmed Target Title & Installed Inventory
 
 - **Confirmed Starter Title**: **KR3 — Kingdom Rush Origins** (Steam AppID `816340`, build `24662341`, `kr3-desktop-6.4.46`, single-hero).
-- *Note*: KR2 (Frontiers) is not installed on this machine; KR3 shares the same Ironhide Love2D `all/` + `krX/` ECS architecture and serves as the single-hero template title.
+- *Update 2026-12-27*: KR1 and KR2 (Frontiers) are installed under `D:\SteamLibrary\steamapps\common\` and supported. The inventory below is the original 2026-12-26 snapshot. See `HANDOFF.md` for current scope.
+- *Note*: At the time, KR2 (Frontiers) was not installed on this machine; KR3 shares the same Ironhide Love2D `all/` + `krX/` ECS architecture and serves as the single-hero template title.
 
 | Title | Series ID | Steam AppID | Install Path | Engine |
 | :--- | :---: | :---: | :--- | :--- |
@@ -42,9 +43,9 @@
   end
   ```
 - `main.lua` (`love.update`, L426–428 — **unconditional in RELEASE build**): Calls `custom_script:update(dt)` every frame (even while battle simulation is paused!).
-- `all/game.lua` (`init_debug`, L271–272 — called unconditionally in `game:init()` and `game:restart()`): Calls `custom_script:game_init()`.
+- `all/game.lua` (`init_debug`, L271–272 — recorded in Phase 0 as called unconditionally in `game:init()` and `game:restart()`): Calls `custom_script:game_init()`. *Unresolved*: `tests/test_kr1_kr2.py` models RELEASE builds as skipping this call. The bridge handles both, so keep the `restart_count` fallback.
 - **Steam DRM Gotcha**: `all-desktop/platform_services_steam.lua` (`init`, P#3 & `restart_app_if_necessary`, P#35 L658–671) calls `SteamAPI_RestartAppIfNecessary(816340)` when `DEBUG == nil`. Direct CLI invocation outside Steam can trigger Steam relaunch and drop args.
-  - **Confirmed Zero-Modification Windows Steam Launch**: Use `scripts/launch_kr3.cmd` via Steam Launch Options: `"D:\My Coding\KingdomRush12356\scripts\launch_kr3.cmd" %command%`. The wrapper sets `LUA_PATH=<repo>\adapters\kr3\?.lua;;` and forwards `%* -custom_script kr_ai_bridge -windowed` directly to the Steam-launched executable (preserving Steam context so `SteamAPI_RestartAppIfNecessary` does not bounce/drop args).
+  - **Confirmed Zero-Modification Windows Steam Launch**: Use `scripts/launch_kr3.cmd` via Steam Launch Options: `"D:\My Coding\KingdomRush12356\scripts\launch_kr3.cmd" %command%`. The wrapper sets `LUA_PATH=<repo>\adapters\kr3\?.lua;<repo>\adapters\love2d_common\?.lua;;` and forwards `%* -custom_script kr_ai_bridge -windowed` directly to the Steam-launched executable (preserving Steam context so `SteamAPI_RestartAppIfNecessary` does not bounce/drop args).
   - **Fallback**: `boot.lua` L204 mounts `%APPDATA%\Kingdom Rush Origins\` (`appendidentity=false`, distinct from save dir `kingdom_rush_origins`) before `require("main")`.
 
 ### B. Built-In IPC & JSON Runtime (No Extra DLLs Needed)

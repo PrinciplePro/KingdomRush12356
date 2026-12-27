@@ -24,6 +24,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from scripts.smoke_checks import require_fields, require_slot3
 from tactics.bridge_client import (
     BridgeCommandError,
     BridgeError,
@@ -113,22 +114,19 @@ def run_smoke(host: str, port: int, check_slot1_hash: bool = True) -> dict[str, 
         pong = client.ping()
         if pong.get("game") != "kr3":
             raise AssertionError(f"Expected game='kr3', got {pong.get('game')!r}")
-        if not str(pong.get("bridge_version", "")).startswith(("0.2.", "0.3.")):
-            raise AssertionError(
-                f"Game is running bridge_version={pong.get('bridge_version')!r}; "
-                "relaunch Kingdom Rush Origins from Steam to load Phase 1B+ adapter!"
-            )
-        if pong.get("active_slot_idx") == 1:
-            raise AssertionError("ABORT: active_slot_idx == 1 (user main save). Switch to Slot 3!")
+        require_slot3(pong)
         summary["ping"] = pong
 
-        client.configure_auto_pause(enabled=False, clear_last=True)
-        client.set_paused(True)
         st0 = client.get_state()
         if not st0.get("in_battle"):
             raise AssertionError(f"Expected active battle, got screen={st0.get('screen')!r}")
         if st0.get("pause_menu_open"):
             raise AssertionError("Close ESC pause menu before running smoke_phase1b.py")
+        require_fields(pong, st0, "get_state", "battle", "towers", "heroes", "abilities", "paths")
+
+        client.configure_auto_pause(enabled=False, clear_last=True)
+        client.set_paused(True)
+        st0 = client.get_state()
 
         battle0 = st0["battle"]
         level_idx = battle0["level_idx"]

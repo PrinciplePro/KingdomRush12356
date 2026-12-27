@@ -67,6 +67,22 @@ local VIS_BAN_IMMUNITY_SPECS = {
 	{ global = "F_FREEZE", fallback = 268435456, tag = "freeze" },
 }
 
+-- The adapters' dofile fallback leaves this directory off package.path.
+local function require_sibling(name)
+	local ok, mod = pcall(require, name)
+	if ok then
+		return mod
+	end
+	local dir = string.match(debug.getinfo(1, "S").source, "^@(.*)[/\\][^/\\]+$")
+	local chunk, err = loadfile((dir or ".") .. "/" .. name .. ".lua")
+	if not chunk then
+		error(tostring(mod) .. "\n" .. tostring(err), 0)
+	end
+	mod = chunk(name)
+	package.loaded[name] = mod
+	return mod
+end
+
 local BridgeCore = {}
 
 function BridgeCore.create(config)
@@ -4104,7 +4120,7 @@ function BridgeCore.create(config)
 			data.battle = battle_info
 			local detail
 			if params.tower_details == true then
-				detail = require("tower_cards").reader(require("entity_db"), require("data.tower_menus_data"),
+				detail = require_sibling("tower_cards").reader(require("entity_db"), require("data.tower_menus_data"),
 					lookup_i18n_msg, params.holder_id)
 			end
 			data.towers = collect_towers(store, detail)
