@@ -32,6 +32,7 @@ def note_path_for(
 
 def _empty_note(game_id: str, level_idx: int, level_mode: int, level_difficulty: int) -> dict[str, Any]:
     return {
+        "schema_version": 2,
         "key": {
             "game_id": str(game_id),
             "level_idx": int(level_idx),
@@ -42,7 +43,7 @@ def _empty_note(game_id: str, level_idx: int, level_mode: int, level_difficulty:
         "best_stars": 0,
         "observed_enemies": {},
         "observed_waves": {},
-        "leak_facts": [],
+        "mechanics": {},
         "attempt_history": [],
     }
 
@@ -56,9 +57,23 @@ def load_note(
     data_dir: Path | str | None = None,
 ) -> dict[str, Any]:
     path = note_path_for(game_id, level_idx, level_mode, level_difficulty, data_dir=data_dir)
-    if not path.is_file():
-        return _empty_note(game_id, level_idx, level_mode, level_difficulty)
-    return json.loads(path.read_text(encoding="utf-8"))
+    note = _empty_note(game_id, level_idx, level_mode, level_difficulty)
+    if path.is_file():
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if raw.get("schema_version", 1) == 1:
+            # The old maxima could span many attempts. Even a known last_loadout
+            # cannot tell us which attempt contributed each enemy, path or leak.
+            for field in ("leak_facts", "observed_enemies", "observed_waves"):
+                old = raw.pop(field, None)
+                if old:
+                    raw.setdefault("legacy", {})[field] = old
+            history = raw.get("attempt_history") or []
+            raw["attempt_history"] = history[-MAX_HISTORY_ITEMS:]
+            raw.setdefault("attempts_count", len(history))
+            raw.setdefault("best_stars", max((item.get("stars", 0) for item in history), default=0))
+            raw.pop("schema_version", None)
+        note.update(raw)
+    return note
 
 
 def save_note(note: dict[str, Any], *, data_dir: Path | str | None = None) -> Path:
@@ -88,11 +103,14 @@ def _sanitize_adjustments(adjustments: list[str] | None) -> list[str]:
     return out
 
 
-def build_loadout_fingerprint(state_or_loadout: dict[str, Any]) -> dict[str, Any]:
+def build_loadout_fingerprint(
+    state_or_loadout: dict[str, Any], *, first_deployment: bool = False,
+) -> dict[str, Any]:
     """Compute compact deterministic loadout fingerprint decoupled from in-stage XP/level drift.
 
     - `stage_reset` (KR1): hashes ONLY deployed hero template IDs (sorted) + effective star upgrades.
-    - `persistent` (KR2/KR3): hashes deployed hero template IDs + initial allocated skill points + effective star upgrades.
+    - `persistent` (KR2/KR3): also includes opening level and allocated skill points.
+      A mid-battle attachment is not evidence of an opening level.
     """
     if not isinstance(state_or_loadout, dict):
         state_or_loadout = {}
@@ -129,6 +147,7 @@ def build_loadout_fingerprint(state_or_loadout: dict[str, Any]) -> dict[str, Any
         if v is not None
     }
 
+    wave = (state_or_loadout.get("rules" if is_report else "battle") or {}).get("wave_group_number")
     heroes_norm: list[dict[str, Any]] = []
     for h in non_clone_heroes:
         tpl = str(h.get("template_name") or h.get("template") or "")
@@ -147,9 +166,13 @@ def build_loadout_fingerprint(state_or_loadout: dict[str, Any]) -> dict[str, Any
                     continue
                 sk_lv = int(sk.get("level") if sk.get("level") is not None else (sk.get("lv") or 0))
                 skills_map[sk_id] = sk_lv
+            initial_lv = h.get("initial_lv")
+            if initial_lv is None and (wave in (None, 0) or first_deployment):
+                initial_lv = (h.get("progression") or {}).get("lv") or h.get("lv") or h.get("level")
             heroes_norm.append(
                 {
                     "template": tpl,
+                    "initial_lv": int(initial_lv) if initial_lv is not None else None,
                     "skills": dict(sorted(skills_map.items())),
                 }
             )
@@ -212,6 +235,9 @@ def diff_loadout_against_note(
             for ph, ch in zip(prev_heroes, cur_heroes):
                 if not isinstance(ph, dict) or not isinstance(ch, dict):
                     continue
+                old, new = ph.get("initial_lv"), ch.get("initial_lv")
+                if old is not None and new is not None and old != new:
+                    changes.append(f"initial_lv({ch.get('template')}): {old}->{new}")
                 ps = ph.get("skills") or {}
                 cs = ch.get("skills") or {}
                 if ps != cs:
@@ -234,6 +260,11 @@ def diff_loadout_against_note(
             if u_diffs:
                 changes.append("upgrades: " + ", ".join(u_diffs))
 
+        if not changes and current_loadout.get("mode") == "persistent" and any(
+            h.get("initial_lv") is None for h in prev_heroes + cur_heroes if isinstance(h, dict)
+        ):
+            # Legacy or mid-run snapshot. A missing level alone proves no change.
+            return None
     if not changes:
         changes.append(f"loadout_sig: {prev_sig} -> {cur_sig}")
 
@@ -248,131 +279,169 @@ def diff_loadout_against_note(
     }
 
 
+def _merge_observed_stats(dst: dict[str, Any], src: dict[str, Any], fields: tuple[str, ...]) -> None:
+    """Keep a scalar while all samples agree. Live extrema are not base stats."""
+    for key in fields:
+        bounds = (src.get("observed_ranges") or {}).get(key)
+        if bounds is None and src.get(key) is None:
+            continue
+        lo, hi = bounds or (src[key], src[key])
+        old = (dst.get("observed_ranges") or {}).get(key)
+        if old or key in dst:
+            left, right = old or (dst[key], dst[key])
+            lo, hi = min(left, lo), max(right, hi)
+        if lo == hi:
+            dst[key] = lo
+        else:
+            dst.pop(key, None)
+            dst.setdefault("observed_ranges", {})[key] = [lo, hi]
+
+
+def merge_enemy_sighting(dst: dict[str, Any], src: dict[str, Any], wave: int) -> None:
+    """Same observed-only semantics within a run and across runs."""
+    dst["stats_basis"] = "observed"
+    dst["first_seen_wave"] = min(dst.get("first_seen_wave", wave), wave)
+    _merge_observed_stats(dst, src, ("hp_max", "armor", "magic_armor", "lives_cost"))
+    if "flying" in src:
+        dst["flying"] = bool(dst.get("flying") or src["flying"])
+    if src.get("immune_to"):
+        dst["immune_to"] = sorted(set(dst.get("immune_to", [])) | set(src["immune_to"]))
+    for key in ("dodge", "death_spawn_count", "death_explosion"):
+        if key in src:
+            dst[key] = src[key]
+
+
+def _leak_summary(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Reduce raw events OR per-attempt summaries, preserving counts, ranges and unions."""
+    index: dict[tuple, dict[str, Any]] = {}
+    for row in rows:
+        key = (row["wave"], row.get("path_index"), row["template_name"])
+        if key not in index:
+            index[key] = {
+                "wave": key[0], "path_index": key[1], "template_name": key[2],
+                "occurrences": 0, "max_lives_cost": 0, "max_idle_gold": 0,
+                "flying": False, "unused_abilities_seen": [],
+            }
+        fact = index[key]
+        fact["occurrences"] += row.get("occurrences", 1)
+        fact["max_lives_cost"] = max(fact["max_lives_cost"], row.get("max_lives_cost", row.get("lives_cost", 1)))
+        fact["max_idle_gold"] = max(fact["max_idle_gold"], row.get("max_idle_gold", row.get("idle_gold", 0)))
+        fact["flying"] |= bool(row.get("flying"))
+        _merge_observed_stats(fact, row, ("armor", "magic_armor"))
+        for ability in row.get("unused_abilities_seen") or row.get("ready_abilities") or []:
+            if ability not in fact["unused_abilities_seen"]:
+                fact["unused_abilities_seen"].append(ability)
+    return sorted(index.values(), key=lambda x: (x["wave"], -x["occurrences"], x["template_name"]))
+
+
+def note_for_loadout(note: dict[str, Any], loadout: dict[str, Any]) -> dict[str, Any]:
+    """Project one config from the retained attempts. No second aggregate to go stale."""
+    sig = loadout.get("sig")
+    incomplete = loadout.get("mode") == "persistent" and any(
+        h.get("initial_lv") is None for h in loadout.get("heroes", [])
+    )
+    current = []
+    others = {}
+    for entry in note.get("attempt_history") or []:
+        previous = entry.get("loadout_sig")
+        if sig and previous == sig and not incomplete:
+            current.append(entry)
+        else:
+            summary = others.setdefault(previous or "unassigned", {"attempts": 0, "recorded_leaks": 0})
+            summary["attempts"] += 1
+            summary["recorded_leaks"] += sum(leak["occurrences"] for leak in entry.get("leaks", []))
+            if "leaks" not in entry:
+                summary["missing_summaries"] = summary.get("missing_summaries", 0) + 1
+    view = {
+        **note, "loadout_sig": sig, "attempt_history": current,
+        "leak_facts": _leak_summary([leak for entry in current for leak in entry.get("leaks", [])]),
+    }
+    if others:
+        view["other_loadouts"] = others
+    if incomplete:
+        view["initial_lv_unknown"] = True
+    return view
+
+
+def _merge_facts(note: dict[str, Any], analysis: dict[str, Any]) -> None:
+    for name, info in (analysis.get("observed_enemies") or {}).items():
+        merge_enemy_sighting(note["observed_enemies"].setdefault(name, {}), info, info.get("first_seen_wave", 0))
+
+    waves = note["observed_waves"]
+    for wave, sample in (analysis.get("observed_waves") or {}).items():
+        if "by_path" not in sample:
+            # A legacy report has no reliable path/species pairing.
+            note.setdefault("legacy", {}).setdefault("observed_waves", {})[str(wave)] = sample
+            continue
+        previous = waves.get(str(wave), {})
+        if sample.get("partial") and previous and not previous.get("partial"):
+            continue
+        waves[str(wave)] = sample
+    note["observed_waves"] = dict(sorted(waves.items(), key=lambda pair: int(pair[0])))
+
+    mechanics = note["mechanics"]
+    for key, value in analysis.get("mechanics", {}).items():
+        if key == "initial_locked_towers":
+            mechanics[key] = value
+        elif key == "special_towers":
+            for slot, tower in value.items():
+                mechanics.setdefault(key, {}).setdefault(slot, {}).update(tower)
+        elif key == "interactables":
+            for name, positions in value.items():
+                seen = mechanics.setdefault(key, {}).setdefault(name, [])
+                seen.extend(pos for pos in positions if pos not in seen)
+        else:
+            mechanics.setdefault(key, {}).update(value)
+
+
 def update_note_from_analysis(
     analysis: dict[str, Any],
     *,
     adjustments: list[str] | None = None,
     data_dir: Path | str | None = None,
 ) -> tuple[dict[str, Any], Path]:
-    """Merge objective post-battle attribution facts into the dimension-isolated stage note."""
-    key = analysis["key"]
-    note = load_note(
-        key["game_id"],
-        key["level_idx"],
-        key["level_mode"],
-        key["level_difficulty"],
-        data_dir=data_dir,
-    )
-
-    note["attempts_count"] = int(note.get("attempts_count", 0)) + 1
+    """Store shared facts once and retain exactly one scoped record per attempt."""
+    note = load_note(**analysis["key"], data_dir=data_dir)
+    note["attempts_count"] += 1
     stars = int(analysis.get("stars") or 0)
-    note["best_stars"] = max(int(note.get("best_stars", 0)), stars)
+    note["best_stars"] = max(note["best_stars"], stars)
+    _merge_facts(note, analysis)
 
-    # Merge observed enemies (hard stats only)
-    obs = note.setdefault("observed_enemies", {})
-    for tname, info in (analysis.get("observed_enemies") or {}).items():
-        prev = obs.get(tname)
-        if prev is None:
-            obs[tname] = {
-                "hp_max": info.get("hp_max"),
-                "armor": float(info.get("armor") or 0.0),
-                "magic_armor": float(info.get("magic_armor") or 0.0),
-                "flying": bool(info.get("flying")),
-                "lives_cost": int(info.get("lives_cost") or 1),
-                "first_seen_wave": int(info.get("first_seen_wave") or 0),
-            }
-        else:
-            if info.get("hp_max") and (prev.get("hp_max") is None or info["hp_max"] > prev["hp_max"]):
-                prev["hp_max"] = info["hp_max"]
-            prev["armor"] = max(float(prev.get("armor") or 0.0), float(info.get("armor") or 0.0))
-            prev["magic_armor"] = max(float(prev.get("magic_armor") or 0.0), float(info.get("magic_armor") or 0.0))
-            prev["flying"] = bool(prev.get("flying")) or bool(info.get("flying"))
-            prev["lives_cost"] = max(int(prev.get("lives_cost") or 1), int(info.get("lives_cost") or 1))
-            if info.get("first_seen_wave") is not None:
-                prev["first_seen_wave"] = min(
-                    int(prev.get("first_seen_wave") or info["first_seen_wave"]),
-                    int(info["first_seen_wave"]),
-                )
-
-    # Merge per-wave observed path & enemy composition rhythm (strictly from live observation)
-    obs_waves = note.setdefault("observed_waves", {})
-    for wk, winfo in (analysis.get("observed_waves") or {}).items():
-        if not isinstance(winfo, dict):
-            continue
-        wk_str = str(wk)
-        prev_w = obs_waves.get(wk_str)
-        if prev_w is None:
-            prev_w = {"paths": [], "enemies": {}}
-            obs_waves[wk_str] = prev_w
-        merged_paths = set(int(p) for p in (prev_w.get("paths") or []))
-        merged_paths.update(int(p) for p in (winfo.get("paths") or []))
-        prev_w["paths"] = sorted(merged_paths)
-        prev_enemies = prev_w.setdefault("enemies", {})
-        for tname, cnt in (winfo.get("enemies") or {}).items():
-            prev_enemies[str(tname)] = max(int(prev_enemies.get(str(tname)) or 0), int(cnt or 0))
-    note["observed_waves"] = dict(
-        sorted(obs_waves.items(), key=lambda kv: (0, int(kv[0])) if str(kv[0]).isdigit() else (1, str(kv[0])))
-    )
-
-    # Merge hard leak facts indexed by (wave, path_index, template_name)
-    leak_index: dict[tuple[int, Any, str], dict[str, Any]] = {}
-    for lf in note.get("leak_facts") or []:
-        leak_index[(int(lf["wave"]), lf.get("path_index"), str(lf["template_name"]))] = lf
-
-    for ev in analysis.get("leak_events") or []:
-        lk = (int(ev["wave"]), ev.get("path_index"), str(ev["template_name"]))
-        existing = leak_index.get(lk)
-        if existing is None:
-            existing = {
-                "wave": lk[0],
-                "path_index": lk[1],
-                "template_name": lk[2],
-                "occurrences": 0,
-                "max_lives_cost": int(ev.get("lives_cost") or 1),
-                "armor": float(ev.get("armor") or 0.0),
-                "magic_armor": float(ev.get("magic_armor") or 0.0),
-                "flying": bool(ev.get("flying")),
-                "max_idle_gold": int(ev.get("idle_gold") or 0),
-                "unused_abilities_seen": [],
-            }
-            leak_index[lk] = existing
-
-        existing["occurrences"] += 1
-        existing["max_lives_cost"] = max(existing["max_lives_cost"], int(ev.get("lives_cost") or 1))
-        existing["armor"] = max(existing["armor"], float(ev.get("armor") or 0.0))
-        existing["magic_armor"] = max(existing["magic_armor"], float(ev.get("magic_armor") or 0.0))
-        existing["flying"] = existing["flying"] or bool(ev.get("flying"))
-        existing["max_idle_gold"] = max(existing["max_idle_gold"], int(ev.get("idle_gold") or 0))
-        for ab in ev.get("ready_abilities") or []:
-            if ab not in existing["unused_abilities_seen"]:
-                existing["unused_abilities_seen"].append(ab)
-
-    note["leak_facts"] = sorted(
-        leak_index.values(),
-        key=lambda x: (x["wave"], -x["occurrences"], x["template_name"]),
-    )
-
-    # Append compact attempt history (bounded, factual)
-    loadout_fp = analysis.get("loadout") if isinstance(analysis.get("loadout"), dict) else None
-    loadout_sig = loadout_fp.get("sig") if loadout_fp and isinstance(loadout_fp.get("sig"), str) else None
-    if loadout_fp is not None and loadout_sig:
-        note["last_loadout"] = loadout_fp
-
-    hist = note.setdefault("attempt_history", [])
-    hist_entry: dict[str, Any] = {
+    loadout = analysis.get("loadout") or {}
+    if loadout.get("sig"):
+        note["last_loadout"] = loadout
+    entry = {
+        "attempt_id": note["attempts_count"],
         "ts": analysis.get("started_at") or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ"),
+        "loadout_sig": loadout.get("sig"),
         "outcome": analysis.get("outcome", "unknown"),
         "stars": stars,
         "lives_left": int(analysis.get("lives_left") or 0),
         "total_lives_lost": int(analysis.get("total_lives_lost") or 0),
         "root_causes": list(analysis.get("root_causes") or []),
+        "leaks": _leak_summary(analysis.get("leak_events") or []),
         "adjustments": _sanitize_adjustments(adjustments),
     }
-    if loadout_sig:
-        hist_entry["loadout_sig"] = loadout_sig
-    hist.append(hist_entry)
-    if len(hist) > MAX_HISTORY_ITEMS:
-        note["attempt_history"] = hist[-MAX_HISTORY_ITEMS:]
+    for key in ("diagnostics", "formation"):
+        if analysis.get(key):
+            entry[key] = analysis[key]
+    note["attempt_history"] = (note["attempt_history"] + [entry])[-MAX_HISTORY_ITEMS:]
+    path = save_note(note, data_dir=data_dir)
+    # The writer returns all retained attempts, plus a transient summary for
+    # this loadout (only this attempt if its opening was unobserved).
+    view = note_for_loadout(note, loadout)
+    facts = view["leak_facts"] if view["attempt_history"] else entry["leaks"]
+    return {**note, "loadout_sig": entry["loadout_sig"], "leak_facts": facts}, path
 
-    saved_path = save_note(note, data_dir=data_dir)
-    return note, saved_path
+
+def append_adjustments(
+    key: dict[str, Any], attempt_id: int, adjustments: list[str], *, data_dir: Path,
+) -> bool:
+    """A post-outcome restart can annotate only the exact already-counted attempt."""
+    note = load_note(**key, data_dir=data_dir)
+    for entry in note["attempt_history"]:
+        if entry.get("attempt_id") == attempt_id:
+            entry["adjustments"] = _sanitize_adjustments(entry["adjustments"] + adjustments)
+            save_note(note, data_dir=data_dir)
+            return True
+    return False

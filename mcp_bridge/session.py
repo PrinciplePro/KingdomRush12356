@@ -18,9 +18,11 @@ from tactics.bridge_client import (
     KRBridgeClient,
 )
 from tactics.notes import (
+    append_adjustments,
     build_loadout_fingerprint,
     diff_loadout_against_note,
     load_note,
+    note_for_loadout,
     update_note_from_analysis,
 )
 from tactics.topology import (
@@ -119,7 +121,6 @@ class TacticalSession:
         self._last_event_seq: int = 0
         self._outcome_finalized: bool = False
         self._last_attribution: dict[str, Any] | None = None
-        self._pending_adjustments: list[str] = []
 
     @staticmethod
     def _sanitize_game_id(game_id: Any) -> str:
@@ -184,7 +185,6 @@ class TacticalSession:
 
     def _reset_run_recorder(self, state: dict[str, Any]) -> None:
         self._sync_game_dirs(state)
-        self._pending_adjustments.clear()
         battle = state.get("battle") or {}
         self._battle_key = self._extract_battle_key(state)
         self._recorder = BlackboxRecorder(
@@ -202,28 +202,34 @@ class TacticalSession:
         if self._recorder is None:
             return None
         if self._outcome_finalized:
+            if adjustments:
+                if not self._last_attribution or not append_adjustments(
+                    self._recorder.key, self._last_attribution["attempt_id"], adjustments, data_dir=self.notes_dir,
+                ):
+                    raise BridgeCommandError("ATTEMPT_NOT_FOUND", "The finalized attempt is no longer retained")
             return self._last_attribution
 
-        merged_adj = list(self._pending_adjustments)
+        merged_adj = list(self._recorder.adjustments)
         if adjustments:
             merged_adj.extend(adjustments)
-        self._pending_adjustments.clear()
 
         run_path = self._recorder.save()
         analysis = self._recorder.analyze()
         _, note_dirs, _ = self._resolve_game_dirs(self._recorder.game_id)
-        _, note_path = update_note_from_analysis(
+        note, note_path = update_note_from_analysis(
             analysis,
             adjustments=merged_adj or None,
             data_dir=note_dirs,
         )
         self._outcome_finalized = True
         self._last_attribution = {
+            "attempt_id": note["attempts_count"],
             "outcome": analysis["outcome"],
             "stars": analysis["stars"],
             "lives_left": analysis["lives_left"],
             "total_lives_lost": analysis["total_lives_lost"],
             "root_causes": analysis["root_causes"],
+            "diagnostics": analysis["diagnostics"],
             "leaks_by_wave": analysis["leaks_by_wave"],
             "leaks_by_path": analysis["leaks_by_path"],
             "resource_waste": analysis["resource_waste"],
@@ -344,7 +350,8 @@ class TacticalSession:
         paths = state.get("paths") or []
         topo = analyze_tower_topology(towers, paths) if (towers or paths) else None
         note = self._load_current_note(state)
-        digest = summarize_state(state, topology=topo, stage_note=note)
+        digest = summarize_state(state, topology=topo, stage_note=note,
+                                 opening_loadout=self._recorder.initial_loadout if self._recorder else None)
         digest["event_seq"] = self._last_event_seq
         digest["new_events"] = new_events
         for key in ("dropped_events", "first_available_seq"):
@@ -495,12 +502,9 @@ class TacticalSession:
             note = self._load_current_note(state)
             if note is None:
                 raise BridgeCommandError("NOT_IN_BATTLE", "Enter a stage to inspect its dimension-isolated notes")
-            cur_loadout = (
-                self._recorder.initial_loadout
-                if (self._recorder is not None and self._recorder.initial_loadout is not None)
-                else build_loadout_fingerprint(state)
-            )
-            out_notes: dict[str, Any] = {"target": "notes", "note": note}
+            opening = self._recorder.initial_loadout if self._recorder else None
+            cur_loadout = opening or build_loadout_fingerprint(state)
+            out_notes = {"target": "notes", "note": note_for_loadout(note, cur_loadout)}
             loadout_changed = diff_loadout_against_note(note, cur_loadout)
             if loadout_changed is not None:
                 out_notes["loadout_changed"] = loadout_changed
@@ -556,6 +560,7 @@ class TacticalSession:
                 restarted_ok = st.get("event_epoch") is not None and st["event_epoch"] != pre_epoch
             if restarted_ok:
                 self._reset_run_recorder(st)
+                self._recorder.record_state(st)
                 return st
         raise BridgeConnectionError("Timed out waiting for level to reload after restart_level")
 
@@ -600,12 +605,21 @@ class TacticalSession:
                     f"Order #{idx} command {cmd!r} is not allowed in gameplay MCP",
                 )
 
-        st_pre = self._call_bridge("get_state", allow_wave_peek=False)
+        # A power receipt contains the new rank, but only the cold card supplies
+        # its first cooldown. Reuse preflight without expanding ordinary observe.
+        purchases = [o for o in orders if o["cmd"] == "buy_tower_power"]
+        details: dict[str, Any] = {"tower_details": True} if purchases else {}
+        if len(purchases) == 1:
+            details["holder_id"] = purchases[0].get("tower_id", purchases[0].get("holder_id"))
+        st_pre = self._call_bridge("get_state", allow_wave_peek=False, **details)
         self._require_slot3(st_pre)
         self._sync_state_and_events(state=st_pre)
         gold_before = (st_pre.get("battle") or {}).get("gold")
-        if adjustments:
-            self._pending_adjustments.extend(str(a) for a in adjustments if str(a).strip())
+        if adjustments and self._recorder is not None:
+            if self._outcome_finalized:
+                self._finalize_run(adjustments=adjustments)
+            else:
+                self._recorder.adjustments.extend(adjustments)
 
         results: list[dict[str, Any]] = []
         attribution_on_restart: dict[str, Any] | None = None
@@ -827,7 +841,7 @@ class TacticalSession:
                 stop_reason = "battle_changed"
                 break
             if self._recorder is not None:
-                self._recorder.record_enemies(st)
+                self._recorder.record_poll(st)
             if started_gui_hidden and not st.get("gui_hidden"):
                 self._require_slot3(st)
                 self._call_bridge("set_paused", True)

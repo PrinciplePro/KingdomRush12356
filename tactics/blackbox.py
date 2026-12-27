@@ -11,9 +11,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from tactics.notes import build_loadout_fingerprint
+from tactics.notes import build_loadout_fingerprint, merge_enemy_sighting
+from tactics.topology import attack_ellipses, covering_towers
 
 DEFAULT_RUNS_DIR = Path(__file__).resolve().parent.parent / "runs"
+RECENT_ACTION_SEC = 5
+RESOURCE_WINDOW_SEC = 12
+IDLE_GOLD = 100
 
 
 def _pick(source: dict[str, Any], *keys: str) -> dict[str, Any]:
@@ -21,7 +25,8 @@ def _pick(source: dict[str, Any], *keys: str) -> dict[str, Any]:
 
 
 def _hero_snapshot(hero: dict[str, Any]) -> dict[str, Any]:
-    out = _pick(hero, "id", "template_name", "level", "xp", "xp_pct", "hp", "hp_max", "state", "pos", "is_clone")
+    out = _pick(hero, "id", "template_name", "level", "xp", "xp_pct", "hp", "hp_max", "state", "pos",
+                "is_clone", "xp_stalled_sec")
     active = [
         _pick(s, "name", "ready", "cooldown_remaining") for s in hero.get("skills") or []
         if s.get("kind") == "active" and ("ready" in s or "cooldown_remaining" in s)
@@ -54,6 +59,14 @@ class BlackboxRecorder:
         self.observed_enemies: dict[str, dict[str, Any]] = {}
         self.observed_waves: dict[str, dict[str, Any]] = {}
         self._seen_enemy_ids: set[Any] = set()
+        self._wave: int | None = None
+        self._observed_start = False
+        self._locked: set[str] | None = None
+        self.mechanics: dict[str, Any] = {}
+        self.formation: dict[str, Any] = {}
+        self._first_cooldowns: dict[tuple[str, str], float] = {}
+        self._windows: dict[str, dict[str, Any]] = {}
+        self._observations: dict[tuple, dict[str, Any]] = {}
         self._last_built_towers: list[dict[str, Any]] | None = None
         self._leak_tower_snapshots: dict[int, list[dict[str, Any]]] = {}
         self.events: list[dict[str, Any]] = []
@@ -65,6 +78,14 @@ class BlackboxRecorder:
         self.outcome: dict[str, Any] | None = None
         self.last_battle_meta: dict[str, Any] = {}
         self.initial_loadout: dict[str, Any] | None = None
+        self.adjustments: list[str] = []
+
+    @property
+    def key(self) -> dict[str, Any]:
+        return {
+            "game_id": self.game_id, "level_idx": self.level_idx,
+            "level_mode": self.level_mode, "level_difficulty": self.level_difficulty,
+        }
 
     def record_state(self, state: dict[str, Any]) -> None:
         self.dropped_events = max(self.dropped_events, int(state.get("dropped_events") or 0))
@@ -89,16 +110,7 @@ class BlackboxRecorder:
             if battle.get("game_outcome") is not None:
                 self.outcome = battle["game_outcome"]
 
-            # Lock initial loadout fingerprint on first frame (or first frame a delayed hero spawns).
-            # Never overwrite after heroes are locked so mid-battle level-ups do not skew the fingerprint.
-            if self.initial_loadout is None:
-                self.initial_loadout = build_loadout_fingerprint(state)
-            elif not self.initial_loadout.get("heroes"):
-                has_real_hero = any(
-                    isinstance(h, dict) and not h.get("is_clone") for h in (state.get("heroes") or [])
-                )
-                if has_real_hero:
-                    self.initial_loadout = build_loadout_fingerprint(state)
+            self.record_poll(state)
 
         if isinstance(state.get("towers"), list):
             built: list[dict[str, Any]] = []
@@ -115,59 +127,179 @@ class BlackboxRecorder:
                 )
             self._last_built_towers = built
 
+    def record_poll(self, state: dict[str, Any]) -> None:
+        """Sample intermediate execute frames too, without retaining entire frames."""
+        battle = state["battle"]
+        wave = int(battle.get("wave_group_number") or 0)
+        if self.initial_loadout is None:
+            self.initial_loadout = build_loadout_fingerprint(state)
+        elif not self.initial_loadout["heroes"] and any(not h.get("is_clone") for h in state.get("heroes") or []):
+            self.initial_loadout = build_loadout_fingerprint(state, first_deployment=True)
+
+        if "locked_towers" in battle:
+            locked = set(battle["locked_towers"] or [])
+            if wave == 0:
+                self.mechanics.setdefault("initial_locked_towers", sorted(locked))
+            if self._locked is not None:
+                for name in sorted(self._locked - locked):
+                    self.mechanics.setdefault("tower_unlocks", {})[name] = {
+                        "wave": wave, **_pick(battle, "tick"),
+                    }
+            self._locked = locked
+        for item in state.get("interactables") or []:
+            if item.get("kind") == "map_mechanic" and item.get("template_name"):
+                pos = item.get("pos") or {}
+                places = self.mechanics.setdefault("interactables", {}).setdefault(item["template_name"], [])
+                if pos not in places:
+                    places.append(pos)
+
         self.record_enemies(state)
+        self._record_towers(state)
+        self._record_windows(state, wave)
 
     def record_enemies(self, state: dict[str, Any]) -> None:
-        """Only actual on-board sightings, including intermediate execute polls."""
-        cur_wave = int((state.get("battle") or {}).get("wave_group_number") or 0)
+        """Each ID belongs to its first sighting, even across paths and early calls."""
+        battle = state.get("battle") or {}
+        wave = int(battle.get("wave_group_number") or 0)
+        if wave != self._wave:
+            consecutive = self._wave is not None and self._wave + 1 == wave
+            if consecutive and self._observed_start and str(self._wave) in self.observed_waves:
+                self.observed_waves[str(self._wave)].pop("partial", None)
+            self._wave, self._observed_start = wave, consecutive
         for e in state.get("enemies") or []:
-            tname = e.get("template_name")
-            if not isinstance(tname, str) or not tname:
+            name = e.get("template_name")
+            if not name:
                 continue
-            prev = self.observed_enemies.get(tname)
-            lives = int(e["lives_cost"]) if e.get("lives_cost") is not None else 1
-            if prev is None:
-                self.observed_enemies[tname] = {
-                    "hp_max": e.get("hp_max"),
-                    "armor": float(e.get("armor") or 0.0),
-                    "magic_armor": float(e.get("magic_armor") or 0.0),
-                    "flying": bool(e.get("flying")),
-                    "lives_cost": lives,
-                    "first_seen_wave": cur_wave,
+            merge_enemy_sighting(self.observed_enemies.setdefault(name, {}), e, wave)
+            eid = e.get("id")
+            if eid is None or eid in self._seen_enemy_ids:
+                continue
+            self._seen_enemy_ids.add(eid)
+            if wave <= 0:
+                continue
+            sample = self.observed_waves.setdefault(str(wave), {
+                "basis": "first_seen", "by_path": {}, "partial": True,
+            })
+            pi = e.get("path_index")
+            counts = sample["by_path"].setdefault(str(pi) if pi is not None else "unknown", {})
+            counts[name] = counts.get(name, 0) + 1
+        if (self._observed_start and str(wave) in self.observed_waves
+                and (battle.get("game_outcome") or {}).get("victory")):
+            self.observed_waves[str(wave)].pop("partial", None)
+
+    def _record_towers(self, state: dict[str, Any]) -> None:
+        towers = state.get("towers") or []
+        for t in towers:
+            slot = t.get("holder_id") if t.get("holder_id") is not None else t.get("id")
+            special = t.get("special_holder") or t.get("special_options") or "repair_cost" in (t.get("card") or {})
+            fact = None
+            if special and slot is not None:
+                fact = self.mechanics.setdefault("special_towers", {}).setdefault(f"T{slot}", {})
+                fact["holder" if t.get("special_holder") else "target"] = t.get("template_name")
+                if t.get("special_options"):
+                    fact["actions"] = [_pick(o, "action", "soldier", "attack_index", "price", "soldiers_max")
+                                       for o in t["special_options"]]
+            options = (t.get("build_options") or []) + (t.get("upgrade_options") or [])
+            for source in [t, *options]:
+                card = source.get("card") or {}
+                if not card and fact is None:
+                    continue
+                for name, power in (card.get("powers") or {}).items():
+                    cd = (power.get("stats") or {}).get("cooldown_sec")
+                    if isinstance(cd, list):
+                        cd = cd[0] if cd else None
+                    if (power.get("first_full_cooldown") is True and isinstance(cd, (int, float))
+                            and cd > 0 and card.get("template")):
+                        self._first_cooldowns[card["template"], name] = cd
+                if fact is None:
+                    continue
+                if card.get("template"):
+                    fact["target"] = card["template"]
+                if t.get("special_holder") and source is not t:
+                    fact["target"] = source.get("target_template") or source.get("template")
+                    if source.get("price") is not None:
+                        fact["repair_cost"] = source["price"]
+                fact.update(_pick(card, "repair_cost", "capacity", "activation", "auto_replenish"))
+                if card.get("hires"):
+                    fact["hires"] = [_pick(h, "template", "price", "total_at_capacity") for h in card["hires"]]
+                if card.get("paid_attacks"):
+                    fact["paid_attacks"] = [_pick(a, "index", "price") for a in card["paid_attacks"]]
+                if card.get("powers"):
+                    fact["power_prices"] = {k: p["prices"] for k, p in card["powers"].items() if p.get("prices")}
+
+        battle = state.get("battle") or {}
+        wave = battle.get("wave_group_number")
+        if (not wave or battle.get("tick") is None or state.get("gui_hidden")
+                or not state.get("enemies") or battle.get("game_outcome")):
+            return
+        moment = {"wave": wave, **_pick(battle, "tick", "tick_ts")}
+        fire = attack_ellipses(towers)
+        rallies = {}
+        built = {}
+        for t in towers:
+            holder = t.get("holder_id") if t.get("holder_id") is not None else t.get("id")
+            if t.get("is_holder") or t.get("constructing") or holder is None:
+                continue
+            slot = f"T{holder}"
+            if t.get("template_name"):
+                built[slot] = t["template_name"]
+            pos = t.get("rally_pos") or {}
+            if (not t.get("can_rally") or t.get("blocked")
+                    or pos.get("x") is None or pos.get("y") is None):
+                continue
+            rallies[slot] = dict(pos)
+            if fire and not covering_towers(fire, pos["x"], pos["y"]):
+                self._observations.setdefault(("RALLY_OUTSIDE_FIRE", slot), {
+                    "kind": "RALLY_OUTSIDE_FIRE", **moment, "slot": slot, "pos": dict(pos),
+                    "checked": [item[0] for item in fire],
+                })
+        heroes = [_pick(h, "id", "pos") for h in state.get("heroes") or [] if h.get("pos") and not h.get("is_clone")]
+        if built or rallies or heroes:
+            self.formation = {**moment, "towers": built, "rallies": rallies, "heroes": heroes}
+
+    def _record_windows(self, state: dict[str, Any], wave: int) -> None:
+        battle = state["battle"]
+        now = battle.get("tick_ts")
+        if (not wave or now is None or battle.get("tick") is None or state.get("gui_hidden")
+                or not state.get("enemies") or battle.get("game_outcome")):
+            self._windows.clear()
+            return
+        moment = {"wave": wave, "tick": battle["tick"], "tick_ts": now}
+        for h in state.get("heroes") or []:
+            gap = h.get("xp_stalled_sec")
+            if (not gap or h.get("is_clone") or h.get("dead") or h.get("id") is None
+                    or not (h.get("progression") or {}).get("can_level_in_stage")):
+                continue
+            key = ("HERO_XP_STALLED", h["id"])
+            if gap > self._observations.get(key, {}).get("duration_sec", 0):
+                self._observations[key] = {"kind": key[0], **moment, "hero_id": h["id"], "duration_sec": gap}
+
+        # Report only sampled windows, never infer continuity across a gap in polling.
+        active = {a["id"] for a in state.get("abilities") or []
+                  if a.get("id") and a.get("usable", a.get("ready")) is True}
+        gold = battle.get("gold")
+        if gold is not None and gold >= IDLE_GOLD:
+            active.add("gold")
+        for name in list(self._windows):
+            window = self._windows[name]
+            if (name not in active or not 0 <= now - window["last_ts"] <= 1
+                    or (name == "gold" and gold < window["last_gold"])):
+                del self._windows[name]
+        for name in sorted(active):
+            window = self._windows.setdefault(name, {
+                "start_tick": moment["tick"], "start_ts": now, "samples": 0, "start_gold": gold,
+            })
+            if now == window.get("last_ts"):
+                continue
+            window.update(last_ts=now, last_gold=gold, samples=window["samples"] + 1)
+            elapsed = round(now - window["start_ts"], 2)
+            kind = "HIGH_GOLD_WINDOW" if name == "gold" else "ABILITY_READY_WINDOW"
+            key = (kind, name)
+            if elapsed >= RESOURCE_WINDOW_SEC and elapsed > self._observations.get(key, {}).get("duration_sec", 0):
+                self._observations[key] = {
+                    "kind": kind, **moment, **_pick(window, "start_tick", "samples"), "duration_sec": elapsed,
+                    **({"min_gold": window["start_gold"], "end_gold": gold} if name == "gold" else {"ability_id": name}),
                 }
-            else:
-                if e.get("hp_max") and (prev.get("hp_max") is None or e["hp_max"] > prev["hp_max"]):
-                    prev["hp_max"] = e["hp_max"]
-                prev["armor"] = max(prev["armor"], float(e.get("armor") or 0.0))
-                prev["magic_armor"] = max(prev["magic_armor"], float(e.get("magic_armor") or 0.0))
-                prev["flying"] = prev["flying"] or bool(e.get("flying"))
-                prev["lives_cost"] = max(prev["lives_cost"], lives)
-
-            seen = self.observed_enemies[tname]
-            if e.get("immune_to"):
-                seen["immune_to"] = sorted(set(seen.get("immune_to", [])) | set(e["immune_to"]))
-            for key in ("dodge", "death_spawn_count", "death_explosion"):
-                if key in e:
-                    seen[key] = e[key]
-
-            if cur_wave > 0:
-                eid = e.get("id")
-                is_new_enemy = (eid is None) or (eid not in self._seen_enemy_ids)
-                if is_new_enemy:
-                    if eid is not None:
-                        self._seen_enemy_ids.add(eid)
-                    wk = str(cur_wave)
-                    wrec = self.observed_waves.setdefault(wk, {"paths": [], "enemies": {}})
-                    pi = e.get("path_index")
-                    if pi is not None:
-                        pi_int = int(pi)
-                        if pi_int not in wrec["paths"]:
-                            wrec["paths"].append(pi_int)
-                            wrec["paths"].sort()
-                    if eid is not None:
-                        wrec["enemies"][tname] = wrec["enemies"].get(tname, 0) + 1
-                    else:
-                        wrec["enemies"][tname] = max(wrec["enemies"].get(tname, 0), 1)
 
     def record_events(self, events: list[dict[str, Any]]) -> int:
         added = 0
@@ -200,6 +332,27 @@ class BlackboxRecorder:
         receipt: dict[str, Any] | None = None,
         result: dict[str, Any] | None = None,
     ) -> None:
+        result = result or {}
+        receipt = receipt or {}
+        if result.get("settlement") == "unknown":
+            self._windows.clear()
+        if ok and cmd == "cast_ability":
+            ability = result.get("ability_id") or (params or {}).get("ability_id")
+            if ability in self._windows:
+                self._windows.pop(ability)
+            else:
+                # An older slot-only receipt has no unambiguous ability ID.
+                self._windows = {k: v for k, v in self._windows.items() if k == "gold"}
+        if (receipt.get("gold_before") is not None and receipt.get("gold_after") is not None
+                and receipt["gold_after"] < receipt["gold_before"]):
+            self._windows.pop("gold", None)
+        purchase = {}
+        if ok and cmd == "buy_tower_power" and result.get("new_level") == 1 and result.get("settled") is True:
+            tower = result.get("tower") or {}
+            power = result.get("power") or (params or {}).get("power")
+            cd = self._first_cooldowns.get((tower.get("template_name"), power))
+            if cd:
+                purchase = {"first_cooldown_sec": cd, "power": power, "tower_id": tower.get("id")}
         self.actions.append(
             {
                 "cmd": cmd,
@@ -208,8 +361,9 @@ class BlackboxRecorder:
                 "wave": wave if wave is not None else self.last_battle_meta.get("wave_group_number", 0),
                 "tick": tick if tick is not None else self.last_battle_meta.get("tick", 0),
                 "error_code": error_code,
-                **_pick(receipt or {}, "tick", "tick_ts", "wave", "gold_before", "gold_after", "event_seq"),
-                **_pick(result or {}, "settled", "settlement", "expected_cost", "cost", "pulse_ticks"),
+                **_pick(receipt, "tick", "tick_ts", "wave", "gold_before", "gold_after", "event_seq"),
+                **_pick(result, "settled", "settlement", "expected_cost", "cost", "pulse_ticks", "new_level"),
+                **purchase,
             }
         )
 
@@ -247,7 +401,8 @@ class BlackboxRecorder:
         threats = sorted(enemies, key=lambda e: e["nodes_to_goal"])[:3]
         if threats:
             decision["threats"] = [
-                _pick(e, "id", "template_name", "path_index", "nodes_to_goal", "hp", "blocked", "stunned", "pos")
+                _pick(e, "id", "template_name", "path_index", "nodes_to_goal", "hp", "blocked", "stunned",
+                      "pos", "speed", "effective_speed")
                 for e in threats
             ]
         same_tick = [e["seq"] for e in self.events if "seq" in e and e.get("tick") == tick]
@@ -283,6 +438,36 @@ class BlackboxRecorder:
             "actions": [i for i, a in enumerate(self.actions) if prior(a)][-5:],
         }
 
+    def _leak_observations(
+        self, leak: dict[str, Any], unmatched: dict[str, Any] | None,
+    ) -> list[dict[str, Any]]:
+        """Link evidence by event ordering first, then check actual simulation time."""
+        rows = []
+        moment = _pick(leak, "seq", "wave", "tick", "tick_ts", "enemy_id", "path_index")
+        if unmatched and leak["template_name"] not in ("unknown", "unknown_lives_drop"):
+            row = {"kind": "LOCAL_LEAK", **moment, **_pick(unmatched, "template_name", "armor", "magic_armor")}
+            for index in reversed(leak["before_loss"]["decisions"]):
+                match = next((e for e in self.decisions[index].get("threats", [])
+                              if e.get("id") is not None and e["id"] == leak.get("enemy_id")), None)
+                if match:
+                    row.update(decision=index, **_pick(match, "speed", "effective_speed"))
+                    break
+            rows.append(row)
+        for index in leak["before_loss"]["actions"]:
+            action = self.actions[index]
+            if "tick_ts" not in action or "tick_ts" not in leak:
+                continue
+            elapsed = round(leak["tick_ts"] - action["tick_ts"], 3)
+            if not 0 <= elapsed <= RECENT_ACTION_SEC:
+                continue
+            evidence = {**moment, "action": index, "cmd": action["cmd"], "elapsed_sec": elapsed}
+            if not action["ok"] and action.get("error_code") and action.get("settlement") != "unknown":
+                rows.append({"kind": "FAILED_ACTION_BEFORE_LEAK", **evidence, "error_code": action["error_code"]})
+            elif action.get("first_cooldown_sec", 0) > elapsed:
+                rows.append({"kind": "RECENT_FIRST_COOLDOWN_PURCHASE", **evidence,
+                             **_pick(action, "power", "tower_id", "first_cooldown_sec")})
+        return rows
+
     def analyze(self) -> dict[str, Any]:
         """Produce deterministic, hard-fact post-battle attribution."""
         leaks: list[dict[str, Any]] = []
@@ -298,6 +483,8 @@ class BlackboxRecorder:
         max_idle_gold_at_leak = 0
         leaks_with_unused_abilities = 0
         root_causes: list[str] = []
+        diagnostics = list(self._observations.values())
+        waves = {key: dict(sample) for key, sample in self.observed_waves.items()}
 
         def add_cause(tag: str) -> None:
             if tag not in root_causes:
@@ -307,7 +494,10 @@ class BlackboxRecorder:
             etype = ev.get("type")
             d = ev.get("data") or {}
             wave = int(ev.get("wave") or 0)
-            if etype == "enemy_leaked":
+            if etype == "wave_start" and d.get("called_early") and str(wave) in waves:
+                # The signal can arrive before or after the first on-board sighting.
+                waves[str(wave)]["called_early"] = True
+            elif etype == "enemy_leaked":
                 lives_cost = int(d.get("lives_cost") or 1)
                 total_lives_lost += lives_cost
                 tname = str(d.get("template_name") or "unknown")
@@ -360,25 +550,37 @@ class BlackboxRecorder:
                 if wave not in eb["waves"]:
                     eb["waves"].append(wave)
 
-                if idle_gold >= 100:
+                if idle_gold >= IDLE_GOLD:
                     leaks_with_idle_gold += 1
                 if idle_gold > max_idle_gold_at_leak:
                     max_idle_gold_at_leak = idle_gold
                 if ready_abilities:
                     leaks_with_unused_abilities += 1
 
-                if lives_cost >= 5:
-                    add_cause("BOSS_MULTI_LIFE_LEAK")
-                if flying:
-                    add_cause("FLYING_LEAK")
-                if armor >= 0.4:
-                    add_cause("HIGH_ARMOR_LEAK")
-                if magic_armor >= 0.4:
-                    add_cause("HIGH_MAGIC_ARMOR_LEAK")
-                if idle_gold >= 100:
-                    add_cause("IDLE_GOLD_AT_LEAK")
-                if ready_abilities:
-                    add_cause("UNUSED_ABILITIES_AT_LEAK")
+                # Evaluate the original hard rules per leak, even when another
+                # leak already added that tag to the run.
+                matched = False
+                for hit, tag in (
+                    (lives_cost >= 5, "BOSS_MULTI_LIFE_LEAK"),
+                    (flying, "FLYING_LEAK"),
+                    (armor >= 0.4, "HIGH_ARMOR_LEAK"),
+                    (magic_armor >= 0.4, "HIGH_MAGIC_ARMOR_LEAK"),
+                    (idle_gold >= IDLE_GOLD, "IDLE_GOLD_AT_LEAK"),
+                    (ready_abilities, "UNUSED_ABILITIES_AT_LEAK"),
+                ):
+                    if hit:
+                        add_cause(tag)
+                        matched = True
+                if ev.get("wave") is not None and ev.get("tick") is not None:
+                    diagnostics.extend(self._leak_observations(leak_entry, None if matched else d))
+
+            elif etype == "hero_level_up":
+                if (not d.get("is_clone") and d.get("hero_id") is not None and d.get("lv") is not None
+                        and ev.get("wave") is not None and ev.get("tick") is not None):
+                    diagnostics.append({
+                        "kind": "HERO_LEVEL_UP", **_pick(ev, "wave", "tick", "tick_ts", "seq"),
+                        **_pick(d, "hero_id", "template_name", "old_lv", "lv"),
+                    })
 
             elif etype == "hero_died":
                 hero_deaths.append(
@@ -431,12 +633,7 @@ class BlackboxRecorder:
                 lives_left = 0
 
         out: dict[str, Any] = {
-            "key": {
-                "game_id": self.game_id,
-                "level_idx": self.level_idx,
-                "level_mode": self.level_mode,
-                "level_difficulty": self.level_difficulty,
-            },
+            "key": self.key,
             "started_at": self.started_at,
             "outcome": outcome_str,
             "stars": stars,
@@ -456,9 +653,13 @@ class BlackboxRecorder:
                 "leaks_with_unused_abilities": leaks_with_unused_abilities,
             },
             "root_causes": root_causes,
+            "diagnostics": [{"basis": "observed", **d} for d in sorted(diagnostics, key=lambda d: d["tick"])],
             "observed_enemies": self.observed_enemies,
-            "observed_waves": self.observed_waves,
+            "observed_waves": waves,
+            "mechanics": self.mechanics,
         }
+        if self.formation:
+            out["formation"] = self.formation
         if self.initial_loadout is not None:
             out["loadout"] = self.initial_loadout
         if self.dropped_events:

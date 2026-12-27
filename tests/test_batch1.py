@@ -979,23 +979,25 @@ class TestBatch1PythonTacticsAndMCP(unittest.TestCase):
             )
 
             analysis = rec.analyze()
-            self.assertEqual(analysis["observed_waves"]["1"], {"paths": [1], "enemies": {"enemy_gnoll_reaver": 2}})
-            self.assertEqual(analysis["observed_waves"]["2"], {"paths": [2], "enemies": {"enemy_hyena": 1}})
+            self.assertEqual(analysis["observed_waves"]["1"]["by_path"], {"1": {"enemy_gnoll_reaver": 2}})
+            self.assertEqual(analysis["observed_waves"]["2"]["by_path"], {"2": {"enemy_hyena": 1}})
             self.assertEqual(
                 analysis["leak_events"][0]["towers_at_leak"],
                 [{"slot": "T2", "template": "tower_archer_2", "level": 2}],
             )
 
             note, _ = update_note_from_analysis(analysis, data_dir=notes_dir)
-            self.assertEqual(note["observed_waves"]["1"], {"paths": [1], "enemies": {"enemy_gnoll_reaver": 2}})
-            self.assertEqual(note["observed_waves"]["2"], {"paths": [2], "enemies": {"enemy_hyena": 1}})
+            self.assertEqual(note["observed_waves"], analysis["observed_waves"])
 
-            # Second run observes higher count + extra path on wave 2 -> merged cleanly
+            # Second run observes three hyenas across two paths in a single sample.
             analysis2 = dict(analysis)
-            analysis2["observed_waves"] = {"2": {"paths": [1, 2], "enemies": {"enemy_hyena": 3}}}
+            analysis2["observed_waves"] = {"2": {"basis": "first_seen", "by_path": {
+                "1": {"enemy_hyena": 2}, "2": {"enemy_hyena": 1},
+            }}}
             update_note_from_analysis(analysis2, data_dir=notes_dir)
             loaded = load_note("kr3", 2, 1, 2, data_dir=notes_dir)
-            self.assertEqual(loaded["observed_waves"]["2"], {"paths": [1, 2], "enemies": {"enemy_hyena": 3}})
+            self.assertEqual(loaded["observed_waves"]["2"], analysis2["observed_waves"]["2"])
+            self.assertEqual(loaded["observed_waves"]["1"], analysis["observed_waves"]["1"])
 
     def test_visualizer_merges_colocated_spawns_adds_mid_path_labels_and_highlights_next_wave(self) -> None:
         state = {

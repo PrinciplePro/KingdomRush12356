@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from tactics.notes import build_loadout_fingerprint, note_for_loadout
 from tactics.topology import analyze_tower_topology, compute_enemy_clusters
 
 _MODE_NAMES: dict[int, str] = {
@@ -152,6 +153,7 @@ def build_loadout_report(state: dict[str, Any]) -> dict[str, Any]:
     rules: dict[str, Any] = {
         "game": state.get("game"),
         "level_idx": battle.get("level_idx"),
+        "wave_group_number": battle.get("wave_group_number"),
         "mode": battle.get("level_mode"),
         "mode_name": mode_name,
         "difficulty": battle.get("level_difficulty"),
@@ -363,6 +365,7 @@ def summarize_state(
     *,
     topology: dict[str, Any] | None = None,
     stage_note: dict[str, Any] | None = None,
+    opening_loadout: dict[str, Any] | None = None,
     max_threats: int = 8,
 ) -> dict[str, Any]:
     """Compress raw bridge `get_state()` JSON into a compact, actionable tactical digest."""
@@ -779,10 +782,11 @@ def summarize_state(
             summary["interactables"] = compact_inter
 
     if isinstance(stage_note, dict):
+        scoped = note_for_loadout(stage_note, opening_loadout or build_loadout_fingerprint(state))
         summary["stage_notes"] = {
             "attempts_count": stage_note.get("attempts_count", 0),
             "best_stars": stage_note.get("best_stars", 0),
-            "top_leak_facts": (stage_note.get("leak_facts") or [])[:6],
+            "top_leak_facts": scoped["leak_facts"][:6],
         }
 
     return summary

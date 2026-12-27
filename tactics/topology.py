@@ -166,6 +166,27 @@ def _count_spatial_components(cells: set[tuple[int, int]], max_chebyshev_gap: in
     return components
 
 
+def attack_ellipses(towers: list[dict[str, Any]]) -> list[tuple[str, float, float, float]]:
+    # Actual attack ellipses only. A holder's planning radius and a barrack's
+    # rally radius never contribute fire, even if they cover the same road.
+    fire = []
+    for tower in towers:
+        origin = tower.get("fire_origin")
+        pos = origin or tower.get("pos") or {}
+        radius = float((origin.get("range") if origin else tower.get("attack_range")) or 0)
+        if (radius <= 0 or tower.get("is_holder") or tower.get("blocked") or tower.get("constructing")
+                or pos.get("x") is None or pos.get("y") is None):
+            continue
+        ro = {} if origin else tower.get("range_offset") or {}
+        slot = tower.get("holder_id") if tower.get("holder_id") is not None else tower.get("id")
+        fire.append((f"T{slot}", pos["x"] + (ro.get("x") or 0), pos["y"] + (ro.get("y") or 0), radius))
+    return fire
+
+
+def covering_towers(fire, x: float, y: float, aspect: float = DEFAULT_ELLIPSE_ASPECT) -> list[str]:
+    return [slot for slot, cx, cy, radius in fire if _ellipse_dist(x, y, cx, cy, aspect) <= radius]
+
+
 def analyze_tower_topology(
     towers: list[dict[str, Any]],
     paths: list[dict[str, Any]],
@@ -181,23 +202,10 @@ def analyze_tower_topology(
     global_junction_cells = _find_geometric_junction_cells(sampled_paths)
     by_holder: dict[str, dict[str, Any]] = {}
     scored_on_path: list[tuple[str, float, float, int, int]] = []  # (key, score, unique_len, comps, juncs)
-    # Actual attack ellipses only. A holder's planning radius and a barrack's
-    # rally radius never contribute fire, even if they cover the same road.
-    fire = []
-    for tower in towers:
-        origin = tower.get("fire_origin")
-        pos = origin or tower.get("pos") or {}
-        radius = float((origin.get("range") if origin else tower.get("attack_range")) or 0)
-        if (radius <= 0 or tower.get("is_holder") or tower.get("blocked") or tower.get("constructing")
-                or pos.get("x") is None or pos.get("y") is None):
-            continue
-        ro = {} if origin else tower.get("range_offset") or {}
-        slot = tower.get("holder_id") if tower.get("holder_id") is not None else tower.get("id")
-        fire.append((f"T{slot}", pos["x"] + (ro.get("x") or 0), pos["y"] + (ro.get("y") or 0), radius))
+    fire = attack_ellipses(towers)
 
     def covering(x: float, y: float) -> list[str]:
-        return [slot for slot, cx, cy, radius in fire
-                if _ellipse_dist(round(x, 1), round(y, 1), cx, cy, aspect) <= radius]
+        return covering_towers(fire, round(x, 1), round(y, 1), aspect)
 
     for t in towers:
         pos = t.get("pos")

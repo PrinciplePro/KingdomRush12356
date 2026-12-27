@@ -116,10 +116,17 @@
 
 ### D. Batch 3B evidence in the KR1–3 Steam archives
 
-- Only `inspect(target="tower")` requests `tower_details`. The shared `tower_cards.lua` follows filtered `data.tower_menus_data` options through `entity_db.entities`, soldiers, projectiles, payloads and modifiers. `utils.predict_damage` L1147–1148 halves armor for explosion and electrical damage. KR3 burst arrows have a physical hit and magical payload. Rank clocks use each title's `game_scripts.lua`, including KR2 L3225–3235 and KR3 L292–300. Localized prose can differ from script values.
+- `inspect(target="tower")` and Batch 3C power purchase preflight request `tower_details`. The shared `tower_cards.lua` follows filtered `data.tower_menus_data` options through `entity_db.entities`, soldiers, projectiles, payloads and modifiers. `utils.predict_damage` L1147–1148 halves armor for explosion and electrical damage. KR3 burst arrows have a physical hit and magical payload. Rank clocks use each title's `game_scripts.lua`, including KR2 L3225–3235 and KR3 L292–300. Localized prose can differ from script values.
 - In `vis.bans`, bit 0x01000000 means thorn / twister / raggify in KR1 / KR2 / KR3. `script_utils.unit_dodges` L138 checks `dodge.ranged`. The session builds `inspect(target="enemies")` from current-run board sightings, including intermediate execute polls. Future spawns and notes never seed this index.
 - Rally fire uses the attack ellipse at `pos + tower.range_offset`. KR2 mech fire originates at the deployed soldier (L2238). KR3 Bastion uses `default_rally_pos` (L1607, L1626). Hero offsets walk actual nodes and shorten under `NF_RALLY` and grid checks.
 - `path_db.nodes_to_goal` L232–251 follows `path_end_node` and `path_connections`. KR3 L13 follows 1 → 4 → 5. ETA excludes portal jumps and accounts for tunnel transit when present (`all/scripts.lua` L4029–4103, L5462). See `tests/test_batch3b.py` for native levels, first-purchase coroutines, latch boundaries and payload baselines.
+
+### E. Batch 3C observation limits and attribution
+
+- `bridge_core.lua` reports live `e.health` and `nav_path.pi`. Python marks stats as observed and moves varying values into `observed_ranges`. Each ID counts once under its first observed wave and path. `called_early` records a signal. Polls cannot prove spawn wave or capture every spawn. A partial window never replaces a closed one.
+- `mechanics` records wave-zero locks, the first observed absence of a previously locked tower, map interactions and observed special tower prices. Cold cards supply repair, hire and paid attack details. No wave preview feeds these records.
+- `diagnostics` references simulation ticks and, where relevant, event sequences and zero-based action or decision indices. The pre-loss window checks the last five prior actions within 5 s. First cooldown evidence requires settled rank 1, an explicit `first_full_cooldown` and elapsed time below the card's rank-one cooldown.
+- Actual rallies use the same attack ellipses as candidates. XP stalls come from the bridge. Ready abilities and nondecreasing gold of at least 100 use the longest sampled combat window of at least 12 s, with gaps up to 1 s. Cast and spending receipts interrupt the corresponding windows. These observations establish timing and geometry only.
 
 ## 4. Verified Native "Front-Door" Write Entrypoints & Restart
 

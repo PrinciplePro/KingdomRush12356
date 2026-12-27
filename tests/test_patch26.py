@@ -773,8 +773,9 @@ class TestPatch26NotesFingerprintAndMCP(unittest.TestCase):
             assert diff_kr1 is not None
             self.assertTrue(any("hero_gerald -> hero_alleria" in c for c in diff_kr1["changes"]))
 
-            # 3. KR3 persistent: Attempt 1 starts Lv3 -> levels to Lv4 mid-stage -> Attempt 2 starts Lv4 (same skills) -> NO false alert!
+            # 3. KR3 persistent: the recorded opening stays Lv3. A new Lv4 opening is a real change.
             st_kr3_a1_start = self._make_state(game="kr3", hero_tpl="hero_elves_archer", hero_lv=3, hero_mode="persistent")
+            st_kr3_a1_start["battle"]["wave_group_number"] = 0
             st_kr3_a1_end = self._make_state(game="kr3", hero_tpl="hero_elves_archer", hero_lv=4, hero_mode="persistent")
             rec_kr3 = BlackboxRecorder(game_id="kr3", level_idx=1, level_mode=1, level_difficulty=3, data_dir=runs_dir)
             rec_kr3.record_state(st_kr3_a1_start)
@@ -782,10 +783,14 @@ class TestPatch26NotesFingerprintAndMCP(unittest.TestCase):
             note_kr3, p_kr3 = update_note_from_analysis(rec_kr3.analyze(), data_dir=notes_dir)
             self.assertEqual(p_kr3, note_path_for("kr3", 1, 1, 3, data_dir=notes_dir))
             self.assertEqual(note_kr3["attempt_history"][-1]["loadout_sig"], note_kr3["last_loadout"]["sig"])
+            self.assertEqual(rec_kr3.initial_loadout, build_loadout_fingerprint(st_kr3_a1_start))
             self.assertIsNone(
                 diff_loadout_against_note(note_kr3, build_loadout_fingerprint(st_kr3_a1_end)),
-                "KR3 persistent retry after mid-stage XP level-up must NOT false-alarm loadout_changed",
+                "A mid-stage snapshot must not cause a false change",
             )
+            retry = dict(st_kr3_a1_end, battle=dict(st_kr3_a1_end["battle"], wave_group_number=0))
+            self.assertIn("initial_lv(hero_elves_archer): 3->4",
+                          diff_loadout_against_note(note_kr3, build_loadout_fingerprint(retry))["changes"])
 
             # Respec'ing skills OR changing star upgrades DOES trigger loadout_changed!
             st_kr3_respec = self._make_state(
