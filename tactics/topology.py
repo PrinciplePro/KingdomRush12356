@@ -181,6 +181,23 @@ def analyze_tower_topology(
     global_junction_cells = _find_geometric_junction_cells(sampled_paths)
     by_holder: dict[str, dict[str, Any]] = {}
     scored_on_path: list[tuple[str, float, float, int, int]] = []  # (key, score, unique_len, comps, juncs)
+    # Actual attack ellipses only. A holder's planning radius and a barrack's
+    # rally radius never contribute fire, even if they cover the same road.
+    fire = []
+    for tower in towers:
+        origin = tower.get("fire_origin")
+        pos = origin or tower.get("pos") or {}
+        radius = float((origin.get("range") if origin else tower.get("attack_range")) or 0)
+        if (radius <= 0 or tower.get("is_holder") or tower.get("blocked") or tower.get("constructing")
+                or pos.get("x") is None or pos.get("y") is None):
+            continue
+        ro = {} if origin else tower.get("range_offset") or {}
+        slot = tower.get("holder_id") if tower.get("holder_id") is not None else tower.get("id")
+        fire.append((f"T{slot}", pos["x"] + (ro.get("x") or 0), pos["y"] + (ro.get("y") or 0), radius))
+
+    def covering(x: float, y: float) -> list[str]:
+        return [slot for slot, cx, cy, radius in fire
+                if _ellipse_dist(round(x, 1), round(y, 1), cx, cy, aspect) <= radius]
 
     for t in towers:
         pos = t.get("pos")
@@ -251,21 +268,30 @@ def analyze_tower_topology(
             1,
         )
 
-        # Pick up to 3 well-spaced rally candidates (prioritize closest-to-exit choke, mid, front)
+        # Rank the whole pool, not just its endpoints. Keep the exit fallback
+        # even when a narrow coverage boundary lies within the spacing margin.
         rally_candidates: list[dict[str, Any]] = []
         if rally_pool:
             rally_pool.sort(key=lambda item: item[0])  # ascending dist to exit
             picks = [rally_pool[0], rally_pool[len(rally_pool) // 2], rally_pool[-1]]
+            use_fire = bool(t.get("can_rally") and fire)
+            if use_fire:
+                ranked = sorted(rally_pool, key=lambda p: -len(covering(p[1], p[2])))
+                if covering(ranked[0][1], ranked[0][2]):
+                    picks = [ranked[0], rally_pool[0], *ranked[1:]]
             for to_exit, rx, ry, pi in picks:
-                if all(math.hypot(rx - c["x"], ry - c["y"]) >= 18.0 for c in rally_candidates):
-                    rally_candidates.append(
-                        {
-                            "x": round(rx, 1),
-                            "y": round(ry, 1),
-                            "path_index": pi,
-                            "dist_to_exit": round(to_exit, 1),
-                        }
-                    )
+                is_exit = (to_exit, rx, ry, pi) == rally_pool[0]
+                spacing = 0.1 if use_fire and is_exit else 18.0
+                if all(math.hypot(rx - c["x"], ry - c["y"]) >= spacing for c in rally_candidates):
+                    candidate = {
+                        "x": round(rx, 1), "y": round(ry, 1), "path_index": pi,
+                        "dist_to_exit": round(to_exit, 1), "covered_by": covering(rx, ry),
+                    }
+                    if is_exit and t.get("can_rally"):
+                        candidate["exit_fallback"] = True
+                    rally_candidates.append(candidate)
+                    if len(rally_candidates) == 3:
+                        break
 
         holder_key = str(t.get("holder_id") if t.get("holder_id") is not None else t.get("id"))
         if unique_len > 0.0:

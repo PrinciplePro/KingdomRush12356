@@ -510,11 +510,17 @@ def summarize_state(
             entry["refund_gold"] = t["refund_gold"]
         if isinstance(t.get("soldiers"), dict):
             entry["soldiers"] = t["soldiers"]
-        if t.get("can_rally"):
-            entry["rally_pos"] = t.get("rally_pos")
-            entry["rally_candidates"] = (tm.get("rally_candidates") or [])[:2]
-        elif t.get("is_holder") and tm.get("rally_candidates"):
-            entry["rally_candidates"] = (tm.get("rally_candidates") or [])[:1]
+        if t.get("special_holder"):
+            entry["special_holder"] = True
+        if t.get("can_rally") or (t.get("is_holder") and tm.get("rally_candidates")):
+            rally = t.get("can_rally")
+            if rally:
+                entry["rally_pos"] = t.get("rally_pos")
+            candidates = (tm.get("rally_candidates") or [])[:2 if rally else 1]
+            if not rally or not any(tower.get("attack_range") or tower.get("fire_origin") for tower in towers):
+                candidates = [{k: v for k, v in p.items() if k not in ("covered_by", "exit_fallback")}
+                              for p in candidates]
+            entry["rally_candidates"] = candidates
         if affordable_builds:
             entry["affordable_builds"] = affordable_builds
         elif t.get("is_holder") and build_opts:
@@ -601,6 +607,9 @@ def summarize_state(
         xp_pct = h.get("xp_pct") if h.get("xp_pct") is not None else (raw_prog.get("xp_pct") if raw_prog else None)
         if xp_pct is not None and (can_level is None or can_level is True):
             he["xp_pct"] = int(xp_pct)
+        if (can_level and not dead and not h.get("is_clone") and enemies
+                and not state.get("gui_hidden") and h.get("xp_stalled_sec")):
+            he["xp_stalled_sec"] = h["xp_stalled_sec"]
 
         idle_sec = float(h.get("idle_sec") or 0.0)
         if not dead and idle_sec > 0.0:

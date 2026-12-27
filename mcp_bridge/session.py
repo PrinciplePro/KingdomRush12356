@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
@@ -420,7 +421,17 @@ class TacticalSession:
                 "waves_peek": state.get("waves_peek"),
             }
 
-        state, _, attribution = self._sync_state_and_events(allow_wave_peek=False)
+        snapshot = None
+        if target_norm == "tower":
+            if isinstance(holder_id, str) and holder_id.startswith(("T", "t")):
+                holder_id = holder_id[1:]
+            snapshot = self._call_bridge("get_state", allow_wave_peek=False, tower_details=True, holder_id=holder_id)
+        state, _, attribution = self._sync_state_and_events(state=snapshot)
+
+        if target_norm == "enemies":
+            if self._recorder is None:
+                raise BridgeCommandError("NO_ACTIVE_RUN", "No battle run recorded yet")
+            return {"target": "enemies", "enemies": deepcopy(self._recorder.observed_enemies)}
 
         if target_norm == "topology":
             towers = state.get("towers") or []
@@ -442,10 +453,9 @@ class TacticalSession:
             sampled_paths = _build_sampled_paths(paths)
             if holder_id is not None:
                 hk = str(holder_id)
-                found = next(
-                    (t for t in towers if str(t.get("holder_id")) == hk or str(t.get("id")) == hk),
-                    None,
-                )
+                found = next((t for t in towers if str(t.get("holder_id")) == hk), None)
+                if found is None:
+                    found = next((t for t in towers if str(t.get("id")) == hk), None)
                 if found is None:
                     raise BridgeCommandError("INVALID_TARGET", f"Tower/holder not found: {holder_id}")
                 return {
@@ -510,7 +520,7 @@ class TacticalSession:
 
         raise BridgeCommandError(
             "INVALID_INSPECT_TARGET",
-            f"Unsupported inspect target={target!r}; choose from 'topology', 'tower', 'loadout', 'notes', 'blackbox', 'waves'",
+            f"Unsupported inspect target={target!r}; choose from 'topology', 'tower', 'enemies', 'loadout', 'notes', 'blackbox', 'waves'",
         )
 
     # ------------------------------------------------------------------
@@ -816,6 +826,8 @@ class TacticalSession:
             if self._extract_battle_key(st) != self._battle_key:
                 stop_reason = "battle_changed"
                 break
+            if self._recorder is not None:
+                self._recorder.record_enemies(st)
             if started_gui_hidden and not st.get("gui_hidden"):
                 self._require_slot3(st)
                 self._call_bridge("set_paused", True)

@@ -12,7 +12,7 @@ local bit = require("bit")
 
 local BRIDGE_HOST = "127.0.0.1"
 local BRIDGE_PORT = 18770
-local BRIDGE_VERSION = "0.7.0-batch3a"
+local BRIDGE_VERSION = "0.8.0-batch3b"
 local MAX_LINE_BYTES = 65536
 local MAX_CLIENTS = 4
 local MAX_COMMANDS_PER_FRAME = 16
@@ -117,6 +117,8 @@ function BridgeCore.create(config)
 			last_outcome_reported = false,
 			seen_enemy_types = {},
 			leak_alert_tier = {},
+			leak_tracks = {},
+			hero_xp = {},
 			hero_dead_state = {},
 			hero_low_hp_alerted = {},
 			hero_ready_armed = {},
@@ -405,6 +407,8 @@ function BridgeCore.create(config)
 		M.tracker.last_outcome_reported = false
 		M.tracker.seen_enemy_types = {}
 		M.tracker.leak_alert_tier = {}
+		M.tracker.leak_tracks = {}
+		M.tracker.hero_xp = {}
 		M.tracker.hero_dead_state = {}
 		M.tracker.hero_low_hp_alerted = {}
 		M.tracker.hero_ready_armed = {}
@@ -634,7 +638,7 @@ function BridgeCore.create(config)
 			total = total,
 			min_hp_ratio = (min_hp_ratio ~= nil and round2(min_hp_ratio)) or (alive == 0 and 0 or nil),
 		}
-		if alive < total and min_respawn ~= nil then
+		if not has_buy_soldier and alive < total and min_respawn ~= nil then
 			out.next_respawn_sec = round2(min_respawn)
 		end
 		return out
@@ -1109,13 +1113,28 @@ function BridgeCore.create(config)
 		if block_info ~= nil then
 			out.block_info = block_info
 		end
+		-- Native exceptions to tpos(tower) in game_scripts. KR2 L2238
+		-- targets from the deployed mech. KR3 L1626/L18999 hide their range.
+		if t.type == "mecha" and e.barrack and e.barrack.soldiers then
+			local mech = e.barrack.soldiers[1]
+			local attack = mech and mech.attacks and mech.attacks.list and mech.attacks.list[1]
+			if attack and mech.pos and store.entities[mech.id] then
+				out.fire_origin = { x=mech.pos.x, y=mech.pos.y, range=attack.max_range }
+			end
+		elseif (t.type == "bastion" or t.type == "pixie") and e.attacks then
+			local origin = t.type == "bastion" and t.default_rally_pos or e.pos
+			if origin then out.fire_origin = { x=origin.x, y=origin.y, range=e.attacks.range } end
+		end
 		if #special_options > 0 then
 			out.special_options = special_options
+		end
+		if is_holder and t.type ~= "holder" and (#build_options > 0 or #upgrade_options > 0 or e.unfreeze_upgrade_to) then
+			out.special_holder = true
 		end
 		return out
 	end
 
-	local function collect_towers(store)
+	local function collect_towers(store, detail)
 		local towers = {}
 		if type(store.entities) ~= "table" then
 			return towers
@@ -1123,7 +1142,9 @@ function BridgeCore.create(config)
 		local blockers_by_tower = collect_tower_blockers(store)
 		for _, e in pairs(store.entities) do
 			if type(e) == "table" and type(e.tower) == "table" then
-				table.insert(towers, serialize_tower(e, store, blockers_by_tower))
+				local tower = serialize_tower(e, store, blockers_by_tower)
+				if detail then detail(tower, e) end
+				table.insert(towers, tower)
 			end
 		end
 		table.sort(towers, function(a, b)
@@ -1791,12 +1812,31 @@ function BridgeCore.create(config)
 		end
 		for _, e in pairs(store.entities) do
 			if type(e) == "table" and e.enemy ~= nil then
-				if not (type(e.health) == "table" and e.health.dead == true) then
+				if not (type(e.health) == "table" and e.health.dead == true)
+					and not (e.count_group and e.count_group.in_limbo) then
 					return true
 				end
 			end
 		end
 		return false
+	end
+
+	-- Simulation time only. Ineligible frames break the streak, including gaps
+	-- between waves. Multiple reads on a frozen frame cannot advance the clock.
+	local function xp_gap(g, h, active, now)
+		local hero = h.hero
+		local xp = hero and finite_num(hero.xp)
+		local prev = M.tracker.hero_xp[h.id]
+		if not xp or not active or is_gui_hidden(g) or not is_in_active_battle(g)
+			or (h.health and h.health.dead) or not resolve_hero_progression(h, false).can_level_in_stage then
+			M.tracker.hero_xp[h.id] = nil
+			return nil
+		end
+		if not prev or xp ~= prev.xp or hero.level ~= prev.level or now < prev.since then
+			prev = { xp = xp, level = hero.level, since = now }
+			M.tracker.hero_xp[h.id] = prev
+		end
+		if now - prev.since >= 12 then return math.floor(now - prev.since) end
 	end
 
 	-- Accurately classifies real-time hero state: dead / moving / engaged / healing / idle.
@@ -2394,6 +2434,9 @@ function BridgeCore.create(config)
 			if prog.xp_pct ~= nil then
 				hero_entry.xp_pct = prog.xp_pct
 			end
+			if not clone_flag and h.id then
+				hero_entry.xp_stalled_sec = xp_gap(g, h, enemies_alive, now_ts)
+			end
 			if idle_sec > 0 then
 				hero_entry.idle_sec = round2(idle_sec)
 			end
@@ -2569,33 +2612,35 @@ function BridgeCore.create(config)
 		return to_goal, progress
 	end
 
-	local function compute_enemy_eta_sec(path_db, nav_path, eff_speed)
-		if eff_speed == nil or eff_speed <= 0 then
-			return nil
-		end
-		if type(path_db) ~= "table" or type(path_db.paths) ~= "table" or type(nav_path) ~= "table" then
-			return nil
-		end
-		local pi = nav_path.pi
-		local spi = nav_path.spi or 1
-		local ni = finite_num(nav_path.ni)
-		if pi == nil or ni == nil then
-			return nil
-		end
-		local subpaths = path_db.paths[pi]
-		local nodes = (type(subpaths) == "table") and (subpaths[spi] or subpaths[1]) or nil
-		if type(nodes) ~= "table" or #nodes < 2 then
-			return nil
-		end
-		local start_i = math.max(1, math.min(#nodes, math.floor(ni)))
-		local dist = 0
-		for i = start_i, #nodes - 1 do
-			local a, b = nodes[i], nodes[i + 1]
-			if type(a) == "table" and type(b) == "table" and a.x and a.y and b.x and b.y then
+	-- path_db.nodes_to_goal sums path_end_node along path_connections. Portals
+	-- restart at node 1, whereas tunnels have their own pick/place and travel time.
+	local function compute_enemy_eta_sec(P, nav, speed, tunnels)
+		if not speed or speed <= 0 or not (P and P.paths and nav and nav.pi and nav.ni) then return nil end
+		local pi, spi, ni = nav.pi, nav.spi or 1, math.max(1, math.floor(nav.ni))
+		local dist, visited = 0, {}
+		while pi do
+			if visited[pi] then return nil end
+			visited[pi] = true
+			local paths = P.paths[pi]
+			local nodes = paths and (paths[spi] or paths[1])
+			if not nodes or #nodes < 2 then return nil end
+			local last = (P.path_end_node and P.path_end_node[pi]) or #nodes
+			local next_pi = P.path_connections and P.path_connections[pi]
+			local tunnel = tunnels and tunnels[pi]
+			if tunnel and tunnel.place_pi ~= next_pi then tunnel = nil end
+			if tunnel then
+				last = tunnel.pick_ni or (last - 1)
+				if tunnel.length and tunnel.speed_factor and tunnel.speed_factor > 0 then
+					dist = dist + tunnel.length / tunnel.speed_factor
+				end
+			end
+			for i = ni, math.min(last, #nodes) - 1 do
+				local a, b = nodes[i], nodes[i + 1]
 				dist = dist + vec_dist(a.x, a.y, b.x, b.y)
 			end
+			pi, ni = next_pi, (tunnel and tunnel.place_ni) or 1
 		end
-		return round2(dist / eff_speed)
+		return round2(dist / speed)
 	end
 
 	local function is_enemy_blocked(e, entities)
@@ -2617,11 +2662,73 @@ function BridgeCore.create(config)
 		return false
 	end
 
+	-- Alert once per occupied path/tier. Only a previously exposed enemy can
+	-- hold a latch in the five-node margin. Control and retreat rearm that unit
+	-- even if unrelated members of the same pack remain in the danger zone.
+	local function poll_leaks(store, P, cfg)
+		local warn, crit = cfg.leak_danger_nodes, math.min(cfg.leak_critical_nodes, cfg.leak_danger_nodes)
+		local eta_limit = cfg.leak_critical_eta
+		local latches, previous = M.tracker.leak_alert_tier, M.tracker.leak_tracks
+		local tracks, occupied, pending = {}, {}, {}
+		local tunnels
+		if eta_limit > 0 then
+			tunnels = {}
+			for _, e in pairs(store.entities) do
+				if e.tunnel and e.tunnel.pick_pi then tunnels[e.tunnel.pick_pi] = e.tunnel end
+			end
+		end
+		for _, e in pairs(store.entities) do
+			local nav = e.nav_path
+			if e.enemy and e.id and nav and nav.pi and not (e.health and e.health.dead) then
+				local pi, prev = nav.pi, previous[e.id]
+				local speed = e.motion and finite_num(e.motion.max_speed)
+				if is_enemy_blocked(e, store.entities) or (e.unit and e.unit.is_stunned)
+					or (speed and speed <= 0) or (e.count_group and e.count_group.in_limbo) then
+					tracks[e.id] = { controlled = true, rearm = prev and (prev.held or prev.rearm) }
+				else
+					local n = compute_enemy_progress(P, nav)
+					local eta = eta_limit > 0 and compute_enemy_eta_sec(P, nav, speed, tunnels) or nil
+					local tier = ((n and n <= crit) or (eta and eta <= eta_limit)) and 2
+						or ((n and n <= warn) and 1 or 0)
+					local held = tier
+					if prev and prev.pi == pi and n then
+						if prev.held == 2 and n <= crit + 5 then held = 2
+						elseif prev.held >= 1 and n <= warn + 5 then held = math.max(held, 1) end
+					end
+					if held > 0 then
+						occupied[pi] = math.max(occupied[pi] or 0, held)
+						local track = { pi = pi, held = held, rearm = prev and (prev.controlled or prev.rearm) }
+						tracks[e.id] = track
+						if tier > 0 and (track.rearm or tier > (latches[pi] or 0)) then
+							local old = pending[pi]
+							if not old or tier > old.tier or (tier == old.tier and (n or math.huge) < (old.n or math.huge)) then
+								pending[pi] = { id=e.id, name=e.template_name, pi=pi, tier=tier, n=n, eta=eta }
+							end
+						end
+					elseif prev and (prev.held or prev.rearm) then
+						tracks[e.id] = { rearm = true }
+					end
+				end
+			end
+		end
+		M.tracker.leak_tracks = tracks
+		for pi, tier in pairs(latches) do
+			latches[pi] = occupied[pi] and math.min(tier, occupied[pi]) or nil
+		end
+		local best
+		for _, row in pairs(pending) do
+			if not best or row.tier > best.tier or (row.tier == best.tier and (row.n or math.huge) < (best.n or math.huge)) then
+				best = row
+			end
+		end
+		return best
+	end
+
 	local function collect_enemy_immunities(e)
 		local tags = {}
 		local seen = {}
 		local function add_tag(tag)
-			if not seen[tag] then
+			if tag and not seen[tag] then
 				seen[tag] = true
 				table.insert(tags, tag)
 			end
@@ -2645,12 +2752,47 @@ function BridgeCore.create(config)
 					add_tag(spec.tag)
 				end
 			end
+			-- Same bit, different game_templates.lua consumers in each title.
+			local gid = get_game_id()
+			if bit.band(bans, 16777216) ~= 0 then
+				add_tag(({ kr1="thorn", kr2="twister", kr3="raggify" })[gid])
+			end
+			if gid == "kr2" and bit.band(bans, 131072) ~= 0 then add_tag("drill") end
+			if bit.band(bans, 65536) ~= 0 then add_tag("bleed") end
+			if bit.band(bans, 134217728) ~= 0 then add_tag("disintegrate") end
 		end
 
 		if #tags > 0 then
 			return tags
 		end
 		return nil
+	end
+
+	local function enemy_passives(e, entry, difficulty)
+		-- SU.unit_dodges rejects projectiles unless dodge.ranged is set.
+		local d = e.dodge
+		if d and finite_num(d.chance) and d.chance > 0 then
+			entry.dodge = {
+				chance = d.chance, scope = d.ranged and "melee_and_ranged" or "melee_only",
+				cooldown_sec = d.cooldown, requires_magic = d.requires_magic,
+			}
+		end
+		local spawn = e.death_spawns
+		if not spawn or not spawn.name then return end
+		local child = get_entity_template_safe(safe_require("entity_db"), spawn.name)
+		if not child then return end
+		-- Never reveal the name or stats of a future spawn. A cosmetic FX is
+		-- neither a split nor an explosion.
+		if child.enemy then
+			entry.death_spawn_count = pick_level_val(spawn.quantity, difficulty)
+		else
+			local hit = child.aura or child.bullet
+			if hit and hit.damage_max and (hit.radius or hit.damage_radius) then
+				entry.death_explosion = { radius = hit.radius or hit.damage_radius,
+					damage_min = pick_level_val(hit.damage_min, difficulty),
+					damage_max = pick_level_val(hit.damage_max, difficulty) }
+			end
+		end
 	end
 
 	local function collect_slow_factors(store)
@@ -2750,6 +2892,7 @@ function BridgeCore.create(config)
 					if imm_tags then
 						entry.immune_to = imm_tags
 					end
+					enemy_passives(e, entry, store.level_difficulty)
 					table.insert(enemies, entry)
 				end
 			end
@@ -3418,6 +3561,7 @@ function BridgeCore.create(config)
 			-- Clones (e.g. KR3 hero_durax_clone) expire naturally and must not fire hero_died/hero_ready/level_up.
 			if hid ~= nil and type(h.health) == "table" and not is_hero_clone(h) then
 				local is_dead = (h.health.dead == true)
+				xp_gap(g, h, enemies_alive, poll_now_ts)
 				local prev_dead = M.tracker.hero_dead_state[hid]
 				if prev_dead == nil then
 					M.tracker.hero_dead_state[hid] = is_dead
@@ -3493,7 +3637,6 @@ function BridgeCore.create(config)
 						if low_hp_thresh > 0 then
 							if ratio <= low_hp_thresh then
 								if not M.tracker.hero_low_hp_alerted[hid] then
-									M.tracker.hero_low_hp_alerted[hid] = true
 									if not hero_low_hp_hit then
 										hero_low_hp_hit = {
 											hero_id = hid,
@@ -3525,6 +3668,11 @@ function BridgeCore.create(config)
 			return
 		end
 		if store.paused == true then
+			-- Paused actions can remove or disable a threat. Release stale
+			-- latches without consuming any alert before resume.
+			if M.auto_pause.leak_danger and next(M.tracker.leak_tracks) and store.entities then
+				poll_leaks(store, path_db, M.auto_pause)
+			end
 			M.tracker.was_paused = true
 			return
 		end
@@ -3556,19 +3704,15 @@ function BridgeCore.create(config)
 		hit("wave_start", cfg.wave_start and wave_just_started and { wave = wave_just_started })
 		hit("path_activated", cfg.path_activated and path_activated_hit)
 		hit("hero_died", cfg.hero_died and hero_just_died)
-		hit("hero_low_hp", hero_low_hp_hit)
+		if hit("hero_low_hp", hero_low_hp_hit) then
+			M.tracker.hero_low_hp_alerted[hero_low_hp_hit.hero_id] = true
+		end
 		hit("hero_ready", cfg.hero_ready and hero_ready_hit)
 		hit("hero_level_up", cfg.hero_level_up and hero_level_up_hit)
 
 		if (cfg.new_enemy_type or cfg.leak_danger) and type(store.entities) == "table" then
 			local consume_edges = not trigger_reason
-			local warn_nodes = finite_num(M.auto_pause.leak_danger_nodes) or 30
-			local crit_nodes = finite_num(M.auto_pause.leak_critical_nodes) or 10
-			if crit_nodes > warn_nodes then
-				crit_nodes = warn_nodes
-			end
-			local crit_eta = finite_num(M.auto_pause.leak_critical_eta) or 0
-			local best_leak = nil
+			local best_leak = cfg.leak_danger and poll_leaks(store, path_db, cfg)
 			local new_type = nil
 
 			for _, e in pairs(store.entities) do
@@ -3584,53 +3728,21 @@ function BridgeCore.create(config)
 								M.tracker.seen_enemy_types[tname] = true
 							end
 						end
-
-						if M.auto_pause.leak_danger and e.id ~= nil then
-							local to_goal = compute_enemy_progress(path_db, e.nav_path)
-							local prev_tier = M.tracker.leak_alert_tier[e.id] or 0
-							-- Re-arm if enemy was teleported well behind the warning threshold
-							if to_goal ~= nil and to_goal > (warn_nodes + 5) and prev_tier > 0 then
-								if consume_edges then M.tracker.leak_alert_tier[e.id] = nil end
-								prev_tier = 0
-							end
-							local eta_sec = nil
-							if crit_eta > 0 then
-								local blocked = is_enemy_blocked(e, store.entities)
-								local stunned = (type(e.unit) == "table" and e.unit.is_stunned == true)
-								local eff_spd = (blocked or stunned) and 0 or (type(e.motion) == "table" and finite_num(e.motion.max_speed) or nil)
-								eta_sec = compute_enemy_eta_sec(path_db, e.nav_path, eff_spd)
-							end
-							local is_crit = (to_goal ~= nil and to_goal <= crit_nodes) or (crit_eta > 0 and eta_sec ~= nil and eta_sec <= crit_eta)
-							local is_warn = (to_goal ~= nil and to_goal <= warn_nodes)
-							local cur_tier = is_crit and 2 or (is_warn and 1 or 0)
-							if cur_tier > prev_tier then
-								if (not best_leak)
-									or (cur_tier > best_leak.tier)
-									or (cur_tier == best_leak.tier and (to_goal or 1e9) < (best_leak.to_goal or 1e9))
-								then
-									best_leak = {
-										enemy_id = e.id,
-										template_name = tname,
-										to_goal = to_goal,
-										tier = cur_tier,
-										eta_sec = eta_sec,
-									}
-								end
-							end
-						end
 					end
 				end
 			end
-
 			hit("new_enemy_type", new_type)
 			if best_leak and hit("leak_danger", {
-				enemy_id = best_leak.enemy_id,
-				template_name = best_leak.template_name,
-				nodes_to_goal = best_leak.to_goal,
+				enemy_id = best_leak.id, template_name = best_leak.name,
+				path_index = best_leak.pi, nodes_to_goal = best_leak.n,
 				tier = best_leak.tier == 2 and "critical" or "warning",
-				eta_sec = best_leak.eta_sec,
+				eta_sec = best_leak.eta,
 			}) then
-				M.tracker.leak_alert_tier[best_leak.enemy_id] = best_leak.tier
+				local pi = best_leak.pi
+				M.tracker.leak_alert_tier[pi] = math.max(M.tracker.leak_alert_tier[pi] or 0, best_leak.tier)
+				for _, track in pairs(M.tracker.leak_tracks) do
+					if track.pi == pi then track.rearm = nil end
+				end
 			end
 		end
 
@@ -3990,7 +4102,12 @@ function BridgeCore.create(config)
 				battle_info.tower_families = tower_families
 			end
 			data.battle = battle_info
-			data.towers = collect_towers(store)
+			local detail
+			if params.tower_details == true then
+				detail = require("tower_cards").reader(require("entity_db"), require("data.tower_menus_data"),
+					lookup_i18n_msg, params.holder_id)
+			end
+			data.towers = collect_towers(store, detail)
 			data.heroes = collect_heroes(g)
 			data.abilities = collect_abilities(g, upgrades_info)
 			data.enemies = collect_enemies(store)
@@ -4147,16 +4264,20 @@ function BridgeCore.create(config)
 			if not v or v < 0 then
 				return err_resp("INVALID_PARAMS", "Field 'gold_threshold' must be a non-negative number")
 			end
-			M.auto_pause.gold_threshold = v
-			M.tracker.gold_threshold_armed = true
+			if v ~= M.auto_pause.gold_threshold then
+				M.auto_pause.gold_threshold = v
+				M.tracker.gold_threshold_armed = true
+			end
 		end
 		if params.hero_low_hp ~= nil then
 			local v = finite_num(params.hero_low_hp)
 			if not v or v < 0 or v >= 1 then
 				return err_resp("INVALID_PARAMS", "Field 'hero_low_hp' must be in [0, 1)")
 			end
-			M.auto_pause.hero_low_hp = v
-			M.tracker.hero_low_hp_alerted = {}
+			if v ~= M.auto_pause.hero_low_hp then
+				M.auto_pause.hero_low_hp = v
+				M.tracker.hero_low_hp_alerted = {}
+			end
 		end
 		if params.clear_last == true then
 			M.tracker.last_auto_pause = nil
@@ -4689,7 +4810,51 @@ function BridgeCore.create(config)
 		return true, nil, nil, wp
 	end
 
-	local function resolve_near_tower_move_dest(store, h, near_tower_raw)
+	local function nearest_hero_anchor(P, store, anchor, path_index)
+		if anchor.pi then return anchor end
+		local best, threats = nil, {}
+		for _, e in pairs(store.entities) do
+			if e.enemy and e.nav_path and e.nav_path.pi and not (e.health and e.health.dead) then
+				local pi = e.nav_path.pi
+				local n = compute_enemy_progress(P, e.nav_path)
+				if n then threats[pi] = math.min(threats[pi] or math.huge, n) end
+			end
+		end
+		for pi, sub in ipairs(P.paths) do
+			if (not path_index or pi == path_index) and (not P.is_path_active or P:is_path_active(pi)) then
+				local threat = threats[pi] or math.huge
+				for i, pt in ipairs(sub[1] or {}) do
+					local d = vec_dist(pt.x, pt.y, anchor.x, anchor.y)
+					if d <= 64 and (not best or d < best.d - 1 or (math.abs(d - best.d) <= 1 and threat < best.threat)) then
+						best = { d=d, pi=pi, ni=i, threat=threat }
+					end
+				end
+			end
+		end
+		return best
+	end
+
+	-- Increasing node indices follow enemies towards the exit. Shorten the
+	-- requested step all the way to the anchor before trying another road.
+	local function offset_hero_anchor(P, store, h, anchor, offset, path_index)
+		local best = nearest_hero_anchor(P, store, anchor, path_index)
+		if not best then return nil end
+		local nodes, start, dir = P.paths[best.pi][1], best.ni, offset == "front" and -1 or 1
+		local i, dist = start, 0
+		while nodes[i+dir] and dist < 36 do
+			dist = dist + vec_dist(nodes[i].x, nodes[i].y, nodes[i+dir].x, nodes[i+dir].y)
+			i = i + dir
+		end
+		for j = i, start, -dir do
+			local pt = nodes[j]
+			if not P.is_node_valid or P:is_node_valid(best.pi, j, rawget(_G, "NF_RALLY")) then
+				local ok, _, _, wp = validate_hero_move_dest(h, pt.x, pt.y)
+				if ok then return pt, wp, best.pi, j == start end
+			end
+		end
+	end
+
+	local function resolve_near_tower_move_dest(store, h, near_tower_raw, offset, path_index)
 		local parsed = tostring(near_tower_raw or "")
 		parsed = string.gsub(parsed, "^%s+", "")
 		parsed = string.gsub(parsed, "%s+$", "")
@@ -4750,7 +4915,7 @@ function BridgeCore.create(config)
 						active = (v == true)
 					end
 				end
-				if active and type(subpaths) == "table" and type(subpaths[1]) == "table" then
+				if active and (not path_index or path_index == pi) and type(subpaths) == "table" and type(subpaths[1]) == "table" then
 					local nodes = subpaths[1]
 					local n_cnt = #nodes
 					local start_i = (n_cnt > 2) and 2 or 1
@@ -4765,9 +4930,9 @@ function BridgeCore.create(config)
 								local ed = math.sqrt(dx * dx + dy_e * dy_e)
 								local d = vec_dist(px, py, tx, ty)
 								if ed <= eff_range then
-									table.insert(in_cov, { x = px, y = py, d = d, source = "path_anchor" })
+									table.insert(in_cov, { x=px, y=py, d=d, pi=pi, ni=ni, source="path_anchor" })
 								elseif d <= 260 then
-									table.insert(near_any, { x = px, y = py, d = d, source = "path_anchor" })
+									table.insert(near_any, { x=px, y=py, d=d, pi=pi, ni=ni, source="path_anchor" })
 								end
 							end
 						end
@@ -4794,11 +4959,21 @@ function BridgeCore.create(config)
 
 		local last_code, last_msg = "UNREACHABLE_TARGET", "No legal walkable anchor found near " .. slot_label
 		for _, cand in ipairs(candidates) do
-			local ok_v, err_c, err_m, wp = validate_hero_move_dest(h, cand.x, cand.y)
-			if ok_v then
-				return cand.x, cand.y, nil, nil, wp, slot_label, cand.source
+			if offset and offset ~= "center" and P and P.paths and next(P.paths) then
+				local pt, waypoints, pi, centered = offset_hero_anchor(P, store, h, cand, offset, path_index)
+				if pt then
+					return pt.x, pt.y, nil, nil, waypoints, slot_label, "path_offset", pi, centered and "center" or offset
+				end
+			elseif not path_index then
+				local ok_v, err_c, err_m, wp = validate_hero_move_dest(h, cand.x, cand.y)
+				if ok_v then
+					return cand.x, cand.y, nil, nil, wp, slot_label, cand.source, nil, offset and "center"
+				end
+				last_code, last_msg = err_c or last_code, err_m or last_msg
 			end
-			last_code, last_msg = err_c or last_code, err_m or last_msg
+		end
+		if path_index then
+			return nil, nil, "INVALID_TARGET", "No legal nearby anchor on requested active path"
 		end
 		return nil, nil, last_code, last_msg
 	end
@@ -4841,6 +5016,15 @@ function BridgeCore.create(config)
 		local wp = nil
 		local resolved_near_tower = nil
 		local resolved_source = nil
+		local resolved_pi, resolved_offset
+		local offset, pi = params.offset, params.path_index
+		if offset ~= nil or pi ~= nil then
+			if not params.near_tower or params.x ~= nil or params.y ~= nil
+				or (offset ~= "front" and offset ~= "center" and offset ~= "back")
+				or (pi ~= nil and (not finite_num(pi) or pi < 1 or pi % 1 ~= 0 or offset == "center")) then
+				return err_resp("INVALID_PARAMS", "Use near_tower with front, center or back. path_index requires front/back.")
+			end
+		end
 
 		if wx ~= nil and wy ~= nil then
 			local ok_v, err_c, err_m, v_wp = validate_hero_move_dest(h, wx, wy)
@@ -4849,13 +5033,15 @@ function BridgeCore.create(config)
 			end
 			wp = v_wp
 		elseif params.near_tower ~= nil then
-			local rx, ry, err_c, err_m, r_wp, slot_lbl, src = resolve_near_tower_move_dest(g.store, h, params.near_tower)
+			local rx, ry, err_c, err_m, r_wp, slot_lbl, src, path, actual =
+				resolve_near_tower_move_dest(g.store, h, params.near_tower, offset, pi)
 			if rx == nil or ry == nil then
 				return err_resp(err_c or "UNREACHABLE_TARGET", err_m or "Could not resolve near_tower anchor")
 			end
 			wx, wy, wp = rx, ry, r_wp
 			resolved_near_tower = slot_lbl
 			resolved_source = src
+			resolved_pi, resolved_offset = path, actual
 		else
 			return err_resp("INVALID_PARAMS", "Must provide finite numbers 'x' and 'y', or 'near_tower' (e.g. 'T3')")
 		end
@@ -4882,6 +5068,7 @@ function BridgeCore.create(config)
 		if resolved_near_tower ~= nil then
 			resp_data.near_tower = resolved_near_tower
 			resp_data.anchor_source = resolved_source
+			resp_data.path_index, resp_data.offset = resolved_pi, resolved_offset
 		end
 		return { ok = true, data = resp_data }
 	end
@@ -5717,6 +5904,9 @@ function BridgeCore.create(config)
 				gold_before = gold_before, gold_after = finite_num(store.player_gold),
 			}
 			if resp.ok then
+				if receipt.gold_after and receipt.gold_after < M.auto_pause.gold_threshold then
+					M.tracker.gold_threshold_armed = true
+				end
 				resp.data.receipt = receipt
 			else
 				resp.error.detail = resp.error.detail or {}

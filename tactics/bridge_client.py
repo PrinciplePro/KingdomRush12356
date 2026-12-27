@@ -170,8 +170,14 @@ class KRBridgeClient:
     def ping(self) -> dict[str, Any]:
         return self.request("ping")
 
-    def get_state(self, allow_wave_peek: bool = False) -> dict[str, Any]:
-        return self.request("get_state", {"allow_wave_peek": bool(allow_wave_peek)})
+    def get_state(self, allow_wave_peek: bool = False, *, tower_details: bool = False,
+                  holder_id: str | int | None = None) -> dict[str, Any]:
+        params: dict[str, Any] = {"allow_wave_peek": bool(allow_wave_peek)}
+        if tower_details:
+            params["tower_details"] = True
+            if holder_id is not None:
+                params["holder_id"] = holder_id
+        return self.request("get_state", params)
 
     def get_events(
         self, since_seq: int = 0, limit: int = 100, *, event_epoch: int | None = None, ack_seq: int | None = None
@@ -329,6 +335,8 @@ class KRBridgeClient:
         *,
         hero_id: int | None = None,
         near_tower: str | int | None = None,
+        offset: str | None = None,
+        path_index: int | None = None,
     ) -> dict[str, Any]:
         params: dict[str, Any] = {}
         if x is not None and y is not None:
@@ -340,6 +348,10 @@ class KRBridgeClient:
             raise ValueError("Must provide either '(x, y)' or 'near_tower'")
         if hero_id is not None:
             params["hero_id"] = hero_id
+        if offset is not None:
+            params["offset"] = offset
+        if path_index is not None:
+            params["path_index"] = path_index
         return self.request("move_hero", params)
 
     def cast_ability(

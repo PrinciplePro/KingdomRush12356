@@ -114,6 +114,13 @@
 
 ---
 
+### D. Batch 3B evidence in the KR1–3 Steam archives
+
+- Only `inspect(target="tower")` requests `tower_details`. The shared `tower_cards.lua` follows filtered `data.tower_menus_data` options through `entity_db.entities`, soldiers, projectiles, payloads and modifiers. `utils.predict_damage` L1147–1148 halves armor for explosion and electrical damage. KR3 burst arrows have a physical hit and magical payload. Rank clocks use each title's `game_scripts.lua`, including KR2 L3225–3235 and KR3 L292–300. Localized prose can differ from script values.
+- In `vis.bans`, bit 0x01000000 means thorn / twister / raggify in KR1 / KR2 / KR3. `script_utils.unit_dodges` L138 checks `dodge.ranged`. The session builds `inspect(target="enemies")` from current-run board sightings, including intermediate execute polls. Future spawns and notes never seed this index.
+- Rally fire uses the attack ellipse at `pos + tower.range_offset`. KR2 mech fire originates at the deployed soldier (L2238). KR3 Bastion uses `default_rally_pos` (L1607, L1626). Hero offsets walk actual nodes and shorten under `NF_RALLY` and grid checks.
+- `path_db.nodes_to_goal` L232–251 follows `path_end_node` and `path_connections`. KR3 L13 follows 1 → 4 → 5. ETA excludes portal jumps and accounts for tunnel transit when present (`all/scripts.lua` L4029–4103, L5462). See `tests/test_batch3b.py` for native levels, first-purchase coroutines, latch boundaries and payload baselines.
+
 ## 4. Verified Native "Front-Door" Write Entrypoints & Restart
 
 Only numeric `active_slot_idx == 3` permits gameplay writes, including `set_paused`, `configure_auto_pause` and deferred restart. The session checks before `act` and `execute`. The shared Lua guard enforces the rule at execution time. Read queries remain available on all slots.

@@ -115,19 +115,24 @@ class BlackboxRecorder:
                 )
             self._last_built_towers = built
 
-        cur_wave = int((battle or {}).get("wave_group_number") or 0)
+        self.record_enemies(state)
+
+    def record_enemies(self, state: dict[str, Any]) -> None:
+        """Only actual on-board sightings, including intermediate execute polls."""
+        cur_wave = int((state.get("battle") or {}).get("wave_group_number") or 0)
         for e in state.get("enemies") or []:
             tname = e.get("template_name")
             if not isinstance(tname, str) or not tname:
                 continue
             prev = self.observed_enemies.get(tname)
+            lives = int(e["lives_cost"]) if e.get("lives_cost") is not None else 1
             if prev is None:
                 self.observed_enemies[tname] = {
                     "hp_max": e.get("hp_max"),
                     "armor": float(e.get("armor") or 0.0),
                     "magic_armor": float(e.get("magic_armor") or 0.0),
                     "flying": bool(e.get("flying")),
-                    "lives_cost": int(e.get("lives_cost") or 1),
+                    "lives_cost": lives,
                     "first_seen_wave": cur_wave,
                 }
             else:
@@ -136,7 +141,14 @@ class BlackboxRecorder:
                 prev["armor"] = max(prev["armor"], float(e.get("armor") or 0.0))
                 prev["magic_armor"] = max(prev["magic_armor"], float(e.get("magic_armor") or 0.0))
                 prev["flying"] = prev["flying"] or bool(e.get("flying"))
-                prev["lives_cost"] = max(prev["lives_cost"], int(e.get("lives_cost") or 1))
+                prev["lives_cost"] = max(prev["lives_cost"], lives)
+
+            seen = self.observed_enemies[tname]
+            if e.get("immune_to"):
+                seen["immune_to"] = sorted(set(seen.get("immune_to", [])) | set(e["immune_to"]))
+            for key in ("dodge", "death_spawn_count", "death_explosion"):
+                if key in e:
+                    seen[key] = e[key]
 
             if cur_wave > 0:
                 eid = e.get("id")
