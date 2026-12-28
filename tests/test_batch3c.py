@@ -15,15 +15,15 @@ from tactics.notes import (
     build_loadout_fingerprint, diff_loadout_against_note, load_note, note_for_loadout,
     note_path_for, update_note_from_analysis,
 )
-from tests.test_batch3b import native
-from tests.test_phase3 import _make_initial_state
+from tests.support.bridge import make_initial_state
+from tests.support.luajit import native
 
 
 KEY = dict(game_id="kr3", level_idx=1, level_mode=1, level_difficulty=2)
 
 
 def opening(game="kr3", level=3):
-    st = _make_initial_state()
+    st = make_initial_state()
     st["game"] = game
     st["battle"].update(upgrades={"effective": {"archers": 2}, "raw": {"archers": 5}}, locked_towers=[])
     st["heroes"][0].update(

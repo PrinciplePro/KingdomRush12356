@@ -10,6 +10,8 @@ import statistics
 from collections import deque
 from typing import Any
 
+from tactics.common import tower_slot
+
 DEFAULT_TOWER_RANGE = 160.0
 DEFAULT_RALLY_RANGE = 140.0
 DEFAULT_ELLIPSE_ASPECT = 0.7
@@ -17,6 +19,8 @@ ROAD_DEDUP_CELL_PX = 20.0
 CHOKE_TOP_FRACTION = 0.30
 JUNCTION_DIVERGE_DIST_PX = 45.0
 JUNCTION_WINDOW_PX = 120.0
+
+Cell = tuple[int, int]  # quantized road cell
 
 
 def _ellipse_dist(x: float, y: float, cx: float, cy: float, aspect: float = DEFAULT_ELLIPSE_ASPECT) -> float:
@@ -178,13 +182,42 @@ def attack_ellipses(towers: list[dict[str, Any]]) -> list[tuple[str, float, floa
                 or pos.get("x") is None or pos.get("y") is None):
             continue
         ro = {} if origin else tower.get("range_offset") or {}
-        slot = tower.get("holder_id") if tower.get("holder_id") is not None else tower.get("id")
-        fire.append((f"T{slot}", pos["x"] + (ro.get("x") or 0), pos["y"] + (ro.get("y") or 0), radius))
+        fire.append((f"T{tower_slot(tower)}", pos["x"] + (ro.get("x") or 0), pos["y"] + (ro.get("y") or 0), radius))
     return fire
 
 
 def covering_towers(fire, x: float, y: float, aspect: float = DEFAULT_ELLIPSE_ASPECT) -> list[str]:
     return [slot for slot, cx, cy, radius in fire if _ellipse_dist(x, y, cx, cy, aspect) <= radius]
+
+
+def _walk_covered_road(
+    sampled_paths: dict[int, list[dict[str, float]]], cx: float, cy: float, radius: float, aspect: float,
+) -> tuple[dict[int, float], dict[Cell, dict[int, float]], dict[Cell, tuple[float, float]], float | None]:
+    """Road inside one ellipse: length per path, length per cell and path, weighted progress per cell, exit distance.
+
+    Paths share road, so callers count each cell once by its longest path.
+    """
+    coverage_by_path: dict[int, float] = {}
+    cell_path_len: dict[Cell, dict[int, float]] = {}
+    cell_frac_sum: dict[Cell, tuple[float, float]] = {}
+    min_dist_to_exit: float | None = None
+    for pi, samples in sampled_paths.items():
+        path_cov = 0.0
+        for sp in samples:
+            if _ellipse_dist(sp["x"], sp["y"], cx, cy, aspect=aspect) > radius:
+                continue
+            w = sp["seg_len"] if sp["seg_len"] > 0 else 6.0
+            path_cov += w
+            cell = _quantize_cell(sp["x"], sp["y"], cell_px=ROAD_DEDUP_CELL_PX)
+            pl = cell_path_len.setdefault(cell, {})
+            pl[pi] = pl.get(pi, 0.0) + w
+            fsum, fw = cell_frac_sum.get(cell, (0.0, 0.0))
+            cell_frac_sum[cell] = (fsum + sp["frac"] * w, fw + w)
+            if min_dist_to_exit is None or sp["to_exit"] < min_dist_to_exit:
+                min_dist_to_exit = sp["to_exit"]
+        if path_cov > 0.0:
+            coverage_by_path[pi] = round(path_cov, 1)
+    return coverage_by_path, cell_path_len, cell_frac_sum, min_dist_to_exit
 
 
 def analyze_tower_topology(
@@ -219,32 +252,16 @@ def analyze_tower_topology(
         ral_range = float(t.get("rally_range") or default_rally_range)
         safe_ral_range = ral_range * 0.88
 
-        coverage_by_path: dict[int, float] = {}
-        cell_path_len: dict[tuple[int, int], dict[int, float]] = {}
-        cell_frac_sum: dict[tuple[int, int], tuple[float, float]] = {}
-        min_dist_to_exit: float | None = None
-        rally_pool: list[tuple[float, float, float, int]] = []  # (to_exit, x, y, pi)
-
-        for pi, samples in sampled_paths.items():
-            path_cov = 0.0
-            for idx, sp in enumerate(samples):
-                sx, sy = sp["x"], sp["y"]
-                ed = _ellipse_dist(sx, sy, cx, cy, aspect=aspect)
-                if ed <= atk_range:
-                    w = sp["seg_len"] if sp["seg_len"] > 0 else 6.0
-                    path_cov += w
-                    cell = _quantize_cell(sx, sy, cell_px=ROAD_DEDUP_CELL_PX)
-                    pl = cell_path_len.setdefault(cell, {})
-                    pl[pi] = pl.get(pi, 0.0) + w
-                    fsum, fw = cell_frac_sum.get(cell, (0.0, 0.0))
-                    cell_frac_sum[cell] = (fsum + sp["frac"] * w, fw + w)
-                    if min_dist_to_exit is None or sp["to_exit"] < min_dist_to_exit:
-                        min_dist_to_exit = sp["to_exit"]
-                # Skip very first/last sample on path to avoid spawn/exit margin rejections
-                if 0 < idx < len(samples) - 1 and ed <= safe_ral_range:
-                    rally_pool.append((sp["to_exit"], sx, sy, pi))
-            if path_cov > 0.0:
-                coverage_by_path[pi] = round(path_cov, 1)
+        coverage_by_path, cell_path_len, cell_frac_sum, min_dist_to_exit = _walk_covered_road(
+            sampled_paths, cx, cy, atk_range, aspect,
+        )
+        # Skip very first/last sample on path to avoid spawn/exit margin rejections
+        rally_pool: list[tuple[float, float, float, int]] = [  # (to_exit, x, y, pi)
+            (sp["to_exit"], sp["x"], sp["y"], pi)
+            for pi, samples in sampled_paths.items()
+            for sp in samples[1:-1]
+            if _ellipse_dist(sp["x"], sp["y"], cx, cy, aspect=aspect) <= safe_ral_range
+        ]
 
         covered_paths = sorted(coverage_by_path.keys())
         covered_cells = set(cell_path_len.keys())
@@ -301,7 +318,7 @@ def analyze_tower_topology(
                     if len(rally_candidates) == 3:
                         break
 
-        holder_key = str(t.get("holder_id") if t.get("holder_id") is not None else t.get("id"))
+        holder_key = str(tower_slot(t))
         if unique_len > 0.0:
             scored_on_path.append((holder_key, choke_score, unique_len, road_components, junction_cells))
 
@@ -372,25 +389,9 @@ def compute_range_coverage(
             "min_dist_to_exit": None,
         }
 
-    coverage_by_path: dict[int, float] = {}
-    cell_path_len: dict[tuple[int, int], dict[int, float]] = {}
-    min_dist_to_exit: float | None = None
-
-    for pi, samples in sampled_paths.items():
-        path_cov = 0.0
-        for sp in samples:
-            sx, sy = sp["x"], sp["y"]
-            if _ellipse_dist(sx, sy, cx, cy, aspect=aspect) <= effective_range:
-                w = sp["seg_len"] if sp["seg_len"] > 0 else 6.0
-                path_cov += w
-                cell = _quantize_cell(sx, sy, cell_px=ROAD_DEDUP_CELL_PX)
-                pl = cell_path_len.setdefault(cell, {})
-                pl[pi] = pl.get(pi, 0.0) + w
-                if min_dist_to_exit is None or sp["to_exit"] < min_dist_to_exit:
-                    min_dist_to_exit = sp["to_exit"]
-        if path_cov > 0.0:
-            coverage_by_path[pi] = round(path_cov, 1)
-
+    coverage_by_path, cell_path_len, _, min_dist_to_exit = _walk_covered_road(
+        sampled_paths, cx, cy, effective_range, aspect,
+    )
     unique_len = sum(max(pl.values()) for pl in cell_path_len.values())
     return {
         "covered_paths": sorted(coverage_by_path.keys()),

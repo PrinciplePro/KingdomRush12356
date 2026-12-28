@@ -1,0 +1,842 @@
+{
+  "analysis": {
+    "key": {
+      "game_id": "kr1",
+      "level_idx": 4,
+      "level_mode": 1,
+      "level_difficulty": 3
+    },
+    "started_at": "20261227T055630Z",
+    "outcome": "in_progress",
+    "stars": 0,
+    "lives_left": 17,
+    "total_lives_lost": 3,
+    "total_leak_events": 3,
+    "leak_events": [
+      {
+        "wave": 4,
+        "tick": 6877,
+        "path_index": 1,
+        "template_name": "enemy_goblin",
+        "lives_cost": 1,
+        "armor": 0.0,
+        "magic_armor": 0.0,
+        "flying": false,
+        "idle_gold": 74,
+        "ready_abilities": [],
+        "towers_at_leak": [
+          {
+            "slot": "T04",
+            "template": "tower_engineer_1",
+            "level": 1
+          },
+          {
+            "slot": "T05",
+            "template": "tower_archer_1",
+            "level": 1
+          },
+          {
+            "slot": "T09",
+            "template": "tower_barrack_1",
+            "level": 1
+          },
+          {
+            "slot": "T11",
+            "template": "tower_mage_1",
+            "level": 1
+          },
+          {
+            "slot": "T13",
+            "template": "tower_archer_1",
+            "level": 1
+          },
+          {
+            "slot": "T14",
+            "template": "tower_engineer_1",
+            "level": 1
+          },
+          {
+            "slot": "T15",
+            "template": "tower_barrack_2",
+            "level": 2
+          }
+        ]
+      },
+      {
+        "wave": 4,
+        "tick": 6897,
+        "path_index": 1,
+        "template_name": "enemy_goblin",
+        "lives_cost": 1,
+        "armor": 0.0,
+        "magic_armor": 0.0,
+        "flying": false,
+        "idle_gold": 80,
+        "ready_abilities": [],
+        "towers_at_leak": [
+          {
+            "slot": "T04",
+            "template": "tower_engineer_1",
+            "level": 1
+          },
+          {
+            "slot": "T05",
+            "template": "tower_archer_1",
+            "level": 1
+          },
+          {
+            "slot": "T09",
+            "template": "tower_barrack_1",
+            "level": 1
+          },
+          {
+            "slot": "T11",
+            "template": "tower_mage_1",
+            "level": 1
+          },
+          {
+            "slot": "T13",
+            "template": "tower_archer_1",
+            "level": 1
+          },
+          {
+            "slot": "T14",
+            "template": "tower_engineer_1",
+            "level": 1
+          },
+          {
+            "slot": "T15",
+            "template": "tower_barrack_2",
+            "level": 2
+          }
+        ]
+      },
+      {
+        "wave": 4,
+        "tick": 6934,
+        "path_index": 2,
+        "template_name": "enemy_goblin",
+        "lives_cost": 1,
+        "armor": 0.0,
+        "magic_armor": 0.0,
+        "flying": false,
+        "idle_gold": 83,
+        "ready_abilities": [],
+        "towers_at_leak": [
+          {
+            "slot": "T04",
+            "template": "tower_engineer_1",
+            "level": 1
+          },
+          {
+            "slot": "T05",
+            "template": "tower_archer_1",
+            "level": 1
+          },
+          {
+            "slot": "T09",
+            "template": "tower_barrack_1",
+            "level": 1
+          },
+          {
+            "slot": "T11",
+            "template": "tower_mage_1",
+            "level": 1
+          },
+          {
+            "slot": "T13",
+            "template": "tower_archer_1",
+            "level": 1
+          },
+          {
+            "slot": "T14",
+            "template": "tower_engineer_1",
+            "level": 1
+          },
+          {
+            "slot": "T15",
+            "template": "tower_barrack_2",
+            "level": 2
+          }
+        ]
+      }
+    ],
+    "leaks_by_wave": {
+      "4": 3
+    },
+    "leaks_by_path": {
+      "1": 2,
+      "2": 1
+    },
+    "leaks_by_enemy": {
+      "enemy_goblin": {
+        "count": 3,
+        "lives_lost": 3,
+        "armor": 0.0,
+        "magic_armor": 0.0,
+        "flying": false,
+        "waves": [
+          4
+        ]
+      }
+    },
+    "hero_deaths": [],
+    "tower_blocks": [],
+    "tower_destructions": [],
+    "resource_waste": {
+      "leaks_with_idle_gold_ge_100": 0,
+      "max_idle_gold_at_leak": 83,
+      "leaks_with_unused_abilities": 0
+    },
+    "root_causes": [],
+    "observed_enemies": {
+      "enemy_goblin": {
+        "hp_max": 24,
+        "armor": 0.0,
+        "magic_armor": 0.0,
+        "flying": false,
+        "lives_cost": 1,
+        "first_seen_wave": 1
+      },
+      "enemy_fat_orc": {
+        "hp_max": 96,
+        "armor": 0.3,
+        "magic_armor": 0.0,
+        "flying": false,
+        "lives_cost": 1,
+        "first_seen_wave": 1
+      },
+      "enemy_shaman": {
+        "hp_max": 120,
+        "armor": 0.0,
+        "magic_armor": 0.85,
+        "flying": false,
+        "lives_cost": 1,
+        "first_seen_wave": 3
+      }
+    },
+    "observed_waves": {
+      "1": {
+        "paths": [
+          1,
+          2
+        ],
+        "enemies": {
+          "enemy_goblin": 19,
+          "enemy_fat_orc": 6
+        }
+      },
+      "2": {
+        "paths": [
+          1,
+          2
+        ],
+        "enemies": {
+          "enemy_fat_orc": 8,
+          "enemy_goblin": 20
+        }
+      },
+      "3": {
+        "paths": [
+          1,
+          2
+        ],
+        "enemies": {
+          "enemy_goblin": 20,
+          "enemy_shaman": 2,
+          "enemy_fat_orc": 5
+        }
+      },
+      "4": {
+        "paths": [
+          1,
+          2
+        ],
+        "enemies": {
+          "enemy_goblin": 26
+        }
+      }
+    }
+  },
+  "actions": [
+    {
+      "cmd": "build_tower",
+      "params": {
+        "holder_id": "04",
+        "template": "tower_build_engineer"
+      },
+      "ok": true,
+      "wave": 0,
+      "tick": 1352,
+      "error_code": null
+    },
+    {
+      "cmd": "build_tower",
+      "params": {
+        "holder_id": "14",
+        "template": "tower_build_engineer"
+      },
+      "ok": true,
+      "wave": 0,
+      "tick": 1352,
+      "error_code": null
+    },
+    {
+      "cmd": "build_tower",
+      "params": {
+        "holder_id": "15",
+        "template": "tower_build_barrack"
+      },
+      "ok": true,
+      "wave": 0,
+      "tick": 1352,
+      "error_code": null
+    },
+    {
+      "cmd": "build_tower",
+      "params": {
+        "holder_id": "13",
+        "template": "tower_build_archer"
+      },
+      "ok": true,
+      "wave": 0,
+      "tick": 1352,
+      "error_code": null
+    },
+    {
+      "cmd": "build_tower",
+      "params": {
+        "holder_id": "05",
+        "template": "tower_build_archer"
+      },
+      "ok": true,
+      "wave": 0,
+      "tick": 1352,
+      "error_code": null
+    },
+    {
+      "cmd": "move_hero",
+      "params": {
+        "hero_id": 50,
+        "x": 593,
+        "y": 677
+      },
+      "ok": true,
+      "wave": 0,
+      "tick": 1352,
+      "error_code": null
+    },
+    {
+      "cmd": "send_next_wave",
+      "params": {},
+      "ok": true,
+      "wave": 0,
+      "tick": 1352,
+      "error_code": null
+    },
+    {
+      "cmd": "set_rally_point",
+      "params": {
+        "holder_id": "15",
+        "x": 533,
+        "y": 667
+      },
+      "ok": true,
+      "wave": 1,
+      "tick": 1868,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 482,
+        "y": 199
+      },
+      "ok": true,
+      "wave": 1,
+      "tick": 1868,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 473,
+        "y": 163
+      },
+      "ok": true,
+      "wave": 1,
+      "tick": 2768,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 443,
+        "y": 145
+      },
+      "ok": true,
+      "wave": 1,
+      "tick": 3388,
+      "error_code": null
+    },
+    {
+      "cmd": "send_next_wave",
+      "params": {},
+      "ok": true,
+      "wave": 1,
+      "tick": 3388,
+      "error_code": null
+    },
+    {
+      "cmd": "build_tower",
+      "params": {
+        "holder_id": "11",
+        "template": "tower_build_mage"
+      },
+      "ok": true,
+      "wave": 1,
+      "tick": 3388,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 274,
+        "y": 341
+      },
+      "ok": true,
+      "wave": 2,
+      "tick": 4291,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 572,
+        "y": 680
+      },
+      "ok": true,
+      "wave": 2,
+      "tick": 5268,
+      "error_code": null
+    },
+    {
+      "cmd": "send_next_wave",
+      "params": {},
+      "ok": true,
+      "wave": 2,
+      "tick": 5268,
+      "error_code": null
+    },
+    {
+      "cmd": "build_tower",
+      "params": {
+        "holder_id": "09",
+        "template": "tower_build_barrack"
+      },
+      "ok": true,
+      "wave": 2,
+      "tick": 5268,
+      "error_code": null
+    },
+    {
+      "cmd": "set_rally_point",
+      "params": {
+        "holder_id": "09",
+        "x": 822,
+        "y": 488
+      },
+      "ok": true,
+      "wave": 3,
+      "tick": 5320,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 434,
+        "y": 651
+      },
+      "ok": true,
+      "wave": 3,
+      "tick": 5320,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 597,
+        "y": 815
+      },
+      "ok": false,
+      "wave": 3,
+      "tick": 6031,
+      "error_code": "INVALID_TERRAIN"
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_1",
+        "x": 572,
+        "y": 765
+      },
+      "ok": true,
+      "wave": 3,
+      "tick": 6031,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 565,
+        "y": 760
+      },
+      "ok": true,
+      "wave": 3,
+      "tick": 6031,
+      "error_code": null
+    },
+    {
+      "cmd": "move_hero",
+      "params": {
+        "hero_id": 50,
+        "x": 575,
+        "y": 725
+      },
+      "ok": true,
+      "wave": 3,
+      "tick": 6031,
+      "error_code": null
+    },
+    {
+      "cmd": "send_next_wave",
+      "params": {},
+      "ok": true,
+      "wave": 3,
+      "tick": 6146,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 525,
+        "y": 665
+      },
+      "ok": true,
+      "wave": 4,
+      "tick": 6147,
+      "error_code": null
+    },
+    {
+      "cmd": "upgrade_tower",
+      "params": {
+        "holder_id": "15",
+        "template": "tower_barrack_2"
+      },
+      "ok": true,
+      "wave": 4,
+      "tick": 6272,
+      "error_code": null
+    },
+    {
+      "cmd": "move_hero",
+      "params": {
+        "hero_id": 50,
+        "x": 572,
+        "y": 688
+      },
+      "ok": true,
+      "wave": 4,
+      "tick": 6274,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 575,
+        "y": 760
+      },
+      "ok": true,
+      "wave": 4,
+      "tick": 6868,
+      "error_code": null
+    }
+  ],
+  "events": [
+    {
+      "tick": 1,
+      "wave": 0,
+      "type": "battle_start",
+      "seq": 1,
+      "data": {
+        "level_mode": 1,
+        "initial_lives": 20,
+        "initial_gold": 520,
+        "level_idx": 4,
+        "level_difficulty": 3
+      },
+      "tick_ts": 0.02
+    },
+    {
+      "tick": 1814,
+      "wave": 1,
+      "type": "wave_start",
+      "seq": 2,
+      "data": {
+        "called_early": true,
+        "wave": 1,
+        "gold": 60
+      },
+      "tick_ts": 30.23
+    },
+    {
+      "tick": 1854,
+      "wave": 1,
+      "type": "build_complete",
+      "seq": 3,
+      "data": {
+        "level": 1,
+        "tower_id": 56,
+        "type": "engineer",
+        "template_name": "tower_engineer_1",
+        "holder_id": "04"
+      },
+      "tick_ts": 30.9
+    },
+    {
+      "tick": 1856,
+      "wave": 1,
+      "type": "build_complete",
+      "seq": 4,
+      "data": {
+        "level": 1,
+        "tower_id": 58,
+        "type": "engineer",
+        "template_name": "tower_engineer_1",
+        "holder_id": "14"
+      },
+      "tick_ts": 30.93
+    },
+    {
+      "tick": 1858,
+      "wave": 1,
+      "type": "build_complete",
+      "seq": 5,
+      "data": {
+        "level": 1,
+        "tower_id": 60,
+        "type": "barrack",
+        "template_name": "tower_barrack_1",
+        "holder_id": "15"
+      },
+      "tick_ts": 30.97
+    },
+    {
+      "tick": 1860,
+      "wave": 1,
+      "type": "build_complete",
+      "seq": 6,
+      "data": {
+        "level": 1,
+        "tower_id": 62,
+        "type": "archer",
+        "template_name": "tower_archer_1",
+        "holder_id": "13"
+      },
+      "tick_ts": 31
+    },
+    {
+      "tick": 1862,
+      "wave": 1,
+      "type": "build_complete",
+      "seq": 7,
+      "data": {
+        "level": 1,
+        "tower_id": 64,
+        "type": "archer",
+        "template_name": "tower_archer_1",
+        "holder_id": "05"
+      },
+      "tick_ts": 31.03
+    },
+    {
+      "tick": 3178,
+      "wave": 1,
+      "type": "next_wave_ready",
+      "seq": 8,
+      "data": {
+        "early_call_gold": 23,
+        "paths": [
+          1,
+          2
+        ],
+        "wave_number": 2
+      },
+      "tick_ts": 52.97
+    },
+    {
+      "tick": 3389,
+      "wave": 2,
+      "type": "wave_start",
+      "seq": 9,
+      "data": {
+        "called_early": true,
+        "wave": 2,
+        "gold": 110
+      },
+      "tick_ts": 56.48
+    },
+    {
+      "tick": 3441,
+      "wave": 2,
+      "type": "build_complete",
+      "seq": 10,
+      "data": {
+        "level": 1,
+        "tower_id": 351,
+        "type": "mage",
+        "template_name": "tower_mage_1",
+        "holder_id": "11"
+      },
+      "tick_ts": 57.35
+    },
+    {
+      "tick": 5268,
+      "wave": 2,
+      "type": "next_wave_ready",
+      "seq": 11,
+      "data": {
+        "early_call_gold": 23,
+        "paths": [
+          1,
+          2
+        ],
+        "wave_number": 3
+      },
+      "tick_ts": 87.8
+    },
+    {
+      "tick": 5269,
+      "wave": 3,
+      "type": "wave_start",
+      "seq": 12,
+      "data": {
+        "called_early": true,
+        "wave": 3,
+        "gold": 84
+      },
+      "tick_ts": 87.82
+    },
+    {
+      "tick": 5320,
+      "wave": 3,
+      "type": "build_complete",
+      "seq": 13,
+      "data": {
+        "level": 1,
+        "tower_id": 780,
+        "type": "barrack",
+        "template_name": "tower_barrack_1",
+        "holder_id": "09"
+      },
+      "tick_ts": 88.67
+    },
+    {
+      "tick": 6146,
+      "wave": 3,
+      "type": "next_wave_ready",
+      "seq": 14,
+      "data": {
+        "early_call_gold": 20,
+        "paths": [
+          1,
+          2
+        ],
+        "wave_number": 4
+      },
+      "tick_ts": 102.43
+    },
+    {
+      "tick": 6147,
+      "wave": 4,
+      "type": "wave_start",
+      "seq": 15,
+      "data": {
+        "called_early": true,
+        "wave": 4,
+        "gold": 100
+      },
+      "tick_ts": 102.45
+    },
+    {
+      "tick": 6877,
+      "wave": 4,
+      "type": "enemy_leaked",
+      "seq": 16,
+      "data": {
+        "lives_cost": 1,
+        "armor": 0,
+        "lives_before": 20,
+        "ready_abilities": [],
+        "magic_armor": 0,
+        "path_index": 1,
+        "idle_gold": 74,
+        "template_name": "enemy_goblin",
+        "flying": false,
+        "enemy_id": 795,
+        "lives_after": 19
+      },
+      "tick_ts": 114.62
+    },
+    {
+      "tick": 6897,
+      "wave": 4,
+      "type": "enemy_leaked",
+      "seq": 17,
+      "data": {
+        "lives_cost": 1,
+        "armor": 0,
+        "lives_before": 19,
+        "ready_abilities": [],
+        "magic_armor": 0,
+        "path_index": 1,
+        "idle_gold": 80,
+        "template_name": "enemy_goblin",
+        "flying": false,
+        "enemy_id": 799,
+        "lives_after": 18
+      },
+      "tick_ts": 114.95
+    },
+    {
+      "tick": 6934,
+      "wave": 4,
+      "type": "enemy_leaked",
+      "seq": 18,
+      "data": {
+        "lives_cost": 1,
+        "armor": 0,
+        "lives_before": 18,
+        "ready_abilities": [],
+        "magic_armor": 0,
+        "path_index": 2,
+        "idle_gold": 83,
+        "template_name": "enemy_goblin",
+        "flying": false,
+        "enemy_id": 751,
+        "lives_after": 17
+      },
+      "tick_ts": 115.57
+    }
+  ]
+}

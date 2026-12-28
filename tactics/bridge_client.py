@@ -10,6 +10,10 @@ DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 18770
 DEFAULT_TIMEOUT = 5.0
 MAX_LINE_BYTES = 1024 * 1024
+# Numeric auto-pause settings. Every other one is a switch.
+PAUSE_THRESHOLDS = frozenset({
+    "leak_danger_nodes", "leak_critical_nodes", "leak_critical_eta", "max_run_seconds", "gold_threshold", "hero_low_hp",
+})
 
 
 class BridgeError(RuntimeError):
@@ -218,45 +222,32 @@ class KRBridgeClient:
         build_complete: bool | None = None,
         clear_last: bool = False,
     ) -> dict[str, Any]:
-        params: dict[str, Any] = {}
-        if enabled is not None:
-            params["enabled"] = bool(enabled)
-        if wave_start is not None:
-            params["wave_start"] = bool(wave_start)
-        if new_enemy_type is not None:
-            params["new_enemy_type"] = bool(new_enemy_type)
-        if leak_danger is not None:
-            params["leak_danger"] = bool(leak_danger)
-        if leak_danger_nodes is not None:
-            params["leak_danger_nodes"] = float(leak_danger_nodes)
-        if leak_critical_nodes is not None:
-            params["leak_critical_nodes"] = float(leak_critical_nodes)
-        if leak_critical_eta is not None:
-            params["leak_critical_eta"] = float(leak_critical_eta)
-        if max_run_seconds is not None:
-            params["max_run_seconds"] = float(max_run_seconds)
-        if gold_threshold is not None:
-            params["gold_threshold"] = float(gold_threshold)
-        if hero_low_hp is not None:
-            params["hero_low_hp"] = float(hero_low_hp)
-        if hero_died is not None:
-            params["hero_died"] = bool(hero_died)
-        if hero_ready is not None:
-            params["hero_ready"] = bool(hero_ready)
-        if hero_level_up is not None:
-            params["hero_level_up"] = bool(hero_level_up)
-        if life_lost is not None:
-            params["life_lost"] = bool(life_lost)
-        if tower_blocked is not None:
-            params["tower_blocked"] = bool(tower_blocked)
-        if tower_destroyed is not None:
-            params["tower_destroyed"] = bool(tower_destroyed)
-        if next_wave_ready is not None:
-            params["next_wave_ready"] = bool(next_wave_ready)
-        if path_activated is not None:
-            params["path_activated"] = bool(path_activated)
-        if build_complete is not None:
-            params["build_complete"] = bool(build_complete)
+        settings = {
+            "enabled": enabled,
+            "wave_start": wave_start,
+            "new_enemy_type": new_enemy_type,
+            "leak_danger": leak_danger,
+            "leak_danger_nodes": leak_danger_nodes,
+            "leak_critical_nodes": leak_critical_nodes,
+            "leak_critical_eta": leak_critical_eta,
+            "max_run_seconds": max_run_seconds,
+            "gold_threshold": gold_threshold,
+            "hero_low_hp": hero_low_hp,
+            "hero_died": hero_died,
+            "hero_ready": hero_ready,
+            "hero_level_up": hero_level_up,
+            "life_lost": life_lost,
+            "tower_blocked": tower_blocked,
+            "tower_destroyed": tower_destroyed,
+            "next_wave_ready": next_wave_ready,
+            "path_activated": path_activated,
+            "build_complete": build_complete,
+        }
+        params: dict[str, Any] = {
+            name: float(value) if name in PAUSE_THRESHOLDS else bool(value)
+            for name, value in settings.items()
+            if value is not None
+        }
         if clear_last:
             params["clear_last"] = True
         return self.request("configure_auto_pause", params)

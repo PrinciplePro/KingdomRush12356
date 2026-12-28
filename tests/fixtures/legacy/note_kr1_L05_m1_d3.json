@@ -1,0 +1,268 @@
+{
+  "key": {
+    "game_id": "kr1",
+    "level_idx": 5,
+    "level_mode": 1,
+    "level_difficulty": 3
+  },
+  "attempts_count": 1,
+  "best_stars": 3,
+  "observed_enemies": {
+    "enemy_bandit": {
+      "hp_max": 84,
+      "armor": 0.0,
+      "magic_armor": 0.0,
+      "flying": false,
+      "lives_cost": 1,
+      "first_seen_wave": 1
+    },
+    "enemy_brigand": {
+      "hp_max": 192,
+      "armor": 0.5,
+      "magic_armor": 0.0,
+      "flying": false,
+      "lives_cost": 1,
+      "first_seen_wave": 1
+    },
+    "enemy_spider_small": {
+      "hp_max": 72,
+      "armor": 0.0,
+      "magic_armor": 0.65,
+      "flying": false,
+      "lives_cost": 1,
+      "first_seen_wave": 3
+    },
+    "enemy_wolf_small": {
+      "hp_max": 42,
+      "armor": 0.0,
+      "magic_armor": 0.0,
+      "flying": false,
+      "lives_cost": 1,
+      "first_seen_wave": 7
+    },
+    "enemy_wolf": {
+      "hp_max": 144,
+      "armor": 0.0,
+      "magic_armor": 0.5,
+      "flying": false,
+      "lives_cost": 1,
+      "first_seen_wave": 8
+    },
+    "enemy_spider_big": {
+      "hp_max": 300,
+      "armor": 0.0,
+      "magic_armor": 0.8,
+      "flying": false,
+      "lives_cost": 2,
+      "first_seen_wave": 11
+    },
+    "enemy_spider_tiny": {
+      "hp_max": 12,
+      "armor": 0.0,
+      "magic_armor": 0.5,
+      "flying": false,
+      "lives_cost": 1,
+      "first_seen_wave": 12
+    },
+    "enemy_marauder": {
+      "hp_max": 720,
+      "armor": 0.6,
+      "magic_armor": 0.0,
+      "flying": false,
+      "lives_cost": 3,
+      "first_seen_wave": 15
+    }
+  },
+  "observed_waves": {
+    "1": {
+      "paths": [
+        1,
+        2
+      ],
+      "enemies": {
+        "enemy_bandit": 4,
+        "enemy_brigand": 3
+      }
+    },
+    "2": {
+      "paths": [
+        1,
+        2
+      ],
+      "enemies": {
+        "enemy_bandit": 8,
+        "enemy_brigand": 4
+      }
+    },
+    "3": {
+      "paths": [
+        3
+      ],
+      "enemies": {
+        "enemy_spider_small": 7
+      }
+    },
+    "4": {
+      "paths": [
+        3
+      ],
+      "enemies": {
+        "enemy_spider_small": 8
+      }
+    },
+    "5": {
+      "paths": [
+        1,
+        2
+      ],
+      "enemies": {
+        "enemy_brigand": 6,
+        "enemy_bandit": 10
+      }
+    },
+    "6": {
+      "paths": [
+        1,
+        2
+      ],
+      "enemies": {
+        "enemy_bandit": 13,
+        "enemy_brigand": 8
+      }
+    },
+    "7": {
+      "paths": [
+        1,
+        2
+      ],
+      "enemies": {
+        "enemy_wolf_small": 28
+      }
+    },
+    "8": {
+      "paths": [
+        1,
+        2
+      ],
+      "enemies": {
+        "enemy_wolf": 6
+      }
+    },
+    "9": {
+      "paths": [
+        1,
+        2
+      ],
+      "enemies": {
+        "enemy_wolf": 11,
+        "enemy_wolf_small": 10
+      }
+    },
+    "10": {
+      "paths": [
+        3
+      ],
+      "enemies": {
+        "enemy_spider_small": 17
+      }
+    },
+    "11": {
+      "paths": [
+        3
+      ],
+      "enemies": {
+        "enemy_spider_big": 3
+      }
+    },
+    "12": {
+      "paths": [
+        3
+      ],
+      "enemies": {
+        "enemy_spider_tiny": 16,
+        "enemy_spider_big": 4
+      }
+    },
+    "13": {
+      "paths": [
+        1,
+        2,
+        3
+      ],
+      "enemies": {
+        "enemy_wolf": 6,
+        "enemy_spider_big": 6,
+        "enemy_spider_tiny": 15,
+        "enemy_wolf_small": 10
+      }
+    },
+    "14": {
+      "paths": [
+        1,
+        2,
+        3
+      ],
+      "enemies": {
+        "enemy_bandit": 10,
+        "enemy_spider_big": 6,
+        "enemy_spider_tiny": 18,
+        "enemy_brigand": 12,
+        "enemy_wolf": 5
+      }
+    },
+    "15": {
+      "paths": [
+        1,
+        2
+      ],
+      "enemies": {
+        "enemy_marauder": 3,
+        "enemy_brigand": 6,
+        "enemy_bandit": 12
+      }
+    }
+  },
+  "leak_facts": [
+    {
+      "wave": 7,
+      "path_index": 2,
+      "template_name": "enemy_wolf_small",
+      "occurrences": 1,
+      "max_lives_cost": 1,
+      "armor": 0.0,
+      "magic_armor": 0.0,
+      "flying": false,
+      "max_idle_gold": 2,
+      "unused_abilities_seen": []
+    }
+  ],
+  "attempt_history": [
+    {
+      "ts": "20261227T071930Z",
+      "outcome": "victory",
+      "stars": 3,
+      "lives_left": 19,
+      "total_lives_lost": 1,
+      "root_causes": [],
+      "adjustments": [],
+      "loadout_sig": "d37555e17286"
+    }
+  ],
+  "last_loadout": {
+    "sig": "d37555e17286",
+    "mode": "stage_reset",
+    "heroes": [
+      {
+        "template": "hero_gerald"
+      }
+    ],
+    "upgrades": {
+      "archers": 0,
+      "barracks": 2,
+      "engineers": 0,
+      "mages": 0,
+      "rain": 4,
+      "reinforcements": 1
+    }
+  }
+}

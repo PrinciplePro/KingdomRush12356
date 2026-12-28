@@ -41,13 +41,11 @@ from __future__ import annotations
 
 import asyncio
 import json
-import socket
 import sys
 import tempfile
-import threading
 import unittest
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -57,154 +55,9 @@ from mcp_bridge.server import create_server
 from tactics.advisor import summarize_state
 from tactics.blackbox import BlackboxRecorder
 from tactics.bridge_client import BridgeCommandError, KRBridgeClient
-from tests.test_batch1 import KR3_ADAPTER, KR3_EXE, KR3_LUA_DLL
-from tests.test_kr1_kr2 import (
-    COMMON_DIR,
-    KR1_ADAPTER,
-    KR1_EXE,
-    KR1_LUA_DLL,
-    KR2_ADAPTER,
-    KR2_EXE,
-    KR2_LUA_DLL,
-    _run_luajit_script,
-)
-
-
-class _CallbackBridgeServer:
-    """Minimal loopback NDJSON TCP server delegating each request to a callback."""
-
-    def __init__(self, handler: Callable[[str, dict[str, Any]], dict[str, Any]]) -> None:
-        self._handler = handler
-        self._srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self._srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self._srv.bind(("127.0.0.1", 0))
-        self.port = self._srv.getsockname()[1]
-        self._srv.listen(4)
-        self._srv.settimeout(0.05)
-        self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._serve, daemon=True)
-
-    def __enter__(self) -> _CallbackBridgeServer:
-        self._thread.start()
-        return self
-
-    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
-        self._stop.set()
-        try:
-            self._srv.close()
-        except OSError:
-            pass
-        self._thread.join(timeout=2.0)
-
-    def _handle_conn(self, conn: socket.socket) -> None:
-        conn.settimeout(0.05)
-        buf = bytearray()
-        try:
-            while not self._stop.is_set():
-                try:
-                    chunk = conn.recv(8192)
-                except TimeoutError:
-                    continue
-                except OSError:
-                    break
-                if not chunk:
-                    break
-                buf.extend(chunk)
-                while b"\n" in buf:
-                    idx = buf.index(b"\n")
-                    line = bytes(buf[:idx]).decode("utf-8").strip()
-                    del buf[: idx + 1]
-                    if not line:
-                        continue
-                    req = json.loads(line)
-                    resp = self._handler(str(req.get("cmd")), dict(req.get("params") or {}))
-                    resp["id"] = req.get("id")
-                    conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
-        finally:
-            try:
-                conn.close()
-            except OSError:
-                pass
-
-    def _serve(self) -> None:
-        while not self._stop.is_set():
-            try:
-                conn, _ = self._srv.accept()
-            except TimeoutError:
-                continue
-            except OSError:
-                break
-            threading.Thread(target=self._handle_conn, args=(conn,), daemon=True).start()
-
-
-def _common_lua_preamble(adapter_dir: Path) -> str:
-    return f"""
-package.path = "{adapter_dir.as_posix()}/?.lua;{COMMON_DIR.as_posix()}/?.lua;" .. package.path
-package.preload["json"] = function() return _REAL_JSON end
-package.preload["lib.json"] = function() return _REAL_JSON end
-package.preload["socket"] = function()
-    return {{
-        tcp = function()
-            return {{
-                setoption = function() return 1 end,
-                settimeout = function() return 1 end,
-                bind = function() return 1 end,
-                listen = function() return 1 end,
-                accept = function() return nil, "timeout" end,
-                close = function() end,
-            }}
-        end
-    }}
-end
-FPS = 30
-F_BLOCK = 1
-F_RANGED = 2
-F_BOSS = 32
-F_FLYING = 128
-TERRAIN_LAND = 1
-GAME_MODE_CAMPAIGN = 1
-GAME_MODE_HEROIC = 2
-GAME_MODE_IRON = 3
-
-local sig_handlers = {{}}
-package.preload["hump.signal"] = function()
-    return {{
-        register = function(name, fn)
-            sig_handlers[name] = sig_handlers[name] or {{}}
-            table.insert(sig_handlers[name], fn)
-        end,
-        emit = function(name, ...)
-            for _, fn in ipairs(sig_handlers[name] or {{}}) do fn(...) end
-        end
-    }}
-end
-"""
-
-
-def _run_native(gid: str, script: str) -> dict[str, Any]:
-    """Real desktop VM, entity templates, menus and scripts. No game boot or storage access."""
-    from tests.test_patch25 import _run_luajit_with_real_modules
-    from tests.test_patch26 import _build_full_game_preloads, _love_stub_preamble
-
-    adapter, dll, exe = {
-        "kr1": (KR1_ADAPTER, KR1_LUA_DLL, KR1_EXE),
-        "kr2": (KR2_ADAPTER, KR2_LUA_DLL, KR2_EXE),
-        "kr3": (KR3_ADAPTER, KR3_LUA_DLL, KR3_EXE),
-    }[gid]
-    preamble = _love_stub_preamble(adapter.parent, gid) + """
-package.loaded.storage = { active_slot_idx = 3 }
-local i18n = require("i18n")
-i18n.current_locale = "en"
-i18n.msgs = { en = require("strings_en") }
-local E = require("entity_db")
-E.components = {}; E.entities = {}; E.last_id = 1
-require("components"); require("templates"); require("game_templates")
-local P = require("path_db")
-P.paths = {}
-require("sound_db").queue = function() end
-simulation = { queue_insert_entity = function() end }
-"""
-    return json.loads(_run_luajit_with_real_modules(dll, exe, _build_full_game_preloads(gid, exe), preamble + script))
+from tests.support.bridge import CallbackBridgeServer
+from tests.support.luajit import common_lua_preamble, run_luajit, run_native
+from tests.support.paths import KR1_ADAPTER, KR1_EXE, KR1_LUA_DLL, KR2_EXE, KR2_LUA_DLL, KR3_EXE, KR3_LUA_DLL
 
 
 class TestBatch2RealLuaJIT(unittest.TestCase):
@@ -214,7 +67,7 @@ class TestBatch2RealLuaJIT(unittest.TestCase):
         if not (KR1_LUA_DLL.is_file() and KR1_EXE.is_file()):
             self.skipTest("KR1 Steam binaries not found locally")
 
-        lua_script = _common_lua_preamble(KR1_ADAPTER.parent) + """
+        lua_script = common_lua_preamble(KR1_ADAPTER.parent) + """
 local storage_tbl = { active_slot_idx = 3 }
 package.preload["storage"] = function() return storage_tbl end
 package.preload["path_db"] = function()
@@ -521,7 +374,7 @@ assert(bridge.dispatch_request({ id = 35, cmd = "point_tower", params = { holder
 
 return _REAL_JSON.encode({ ok = true, kr1_verified = true })
 """
-        res = json.loads(_run_luajit_script(KR1_LUA_DLL, KR1_EXE, lua_script))
+        res = json.loads(run_luajit(KR1_LUA_DLL, KR1_EXE, lua_script))
         self.assertTrue(res["ok"])
         self.assertTrue(res["kr1_verified"])
 
@@ -759,7 +612,7 @@ assert(dj_ok.ok == true and dj_ok.data.soldier == "soldier_djinn" and dj_ok.data
 
 return _REAL_JSON.encode({ ok = true, kr2_verified = true })
 """
-        res = _run_native("kr2", lua_script)
+        res = run_native("kr2", lua_script)
         self.assertTrue(res["ok"])
         self.assertTrue(res["kr2_verified"])
 
@@ -958,7 +811,7 @@ assert(ca_ok.ok == true and crystal_arc.render.sprites[1].name == "attack" and c
 
 return _REAL_JSON.encode({ ok = true, kr3_verified = true })
 """
-        res = _run_native("kr3", lua_script)
+        res = run_native("kr3", lua_script)
         self.assertTrue(res["ok"])
         self.assertTrue(res["kr3_verified"])
 
@@ -1175,7 +1028,7 @@ class TestBatch2PythonAndMCP(unittest.TestCase):
                 return {"ok": True, "data": {"action": cmd, "params": params}}
             return {"ok": False, "error": {"code": "UNKNOWN_COMMAND", "message": cmd}}
 
-        with tempfile.TemporaryDirectory() as td, _CallbackBridgeServer(handler) as srv:
+        with tempfile.TemporaryDirectory() as td, CallbackBridgeServer(handler) as srv:
             mcp, sess = create_server(host="127.0.0.1", port=srv.port, data_dir=Path(td))
             sess.poll_interval = 0.02
             try:

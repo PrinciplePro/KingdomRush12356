@@ -1,0 +1,765 @@
+{
+ "abilities": [
+  {
+   "cooldown_remaining": 0,
+   "cooldown_total": 60,
+   "disabled": false,
+   "id": "power_1",
+   "kind": "spell",
+   "mode": "ready",
+   "ready": true,
+   "slot": 1,
+   "target_mode": "point",
+   "upgrade_class": "rain",
+   "upgrade_level": 0,
+   "upgrade_raw_level": 0,
+   "usable": true
+  },
+  {
+   "cooldown_remaining": 0,
+   "cooldown_total": 60,
+   "disabled": false,
+   "id": "power_2",
+   "kind": "reinforcements",
+   "mode": "ready",
+   "ready": true,
+   "slot": 2,
+   "target_mode": "point",
+   "upgrade_class": "reinforcements",
+   "upgrade_level": 0,
+   "upgrade_raw_level": 0,
+   "usable": true
+  }
+ ],
+ "active_slot_idx": 3,
+ "auto_pause_config": {
+  "build_complete": false,
+  "enabled": false,
+  "gold_threshold": 0,
+  "hero_died": true,
+  "hero_level_up": false,
+  "hero_low_hp": 0,
+  "hero_ready": true,
+  "leak_critical_eta": 0,
+  "leak_critical_nodes": 10,
+  "leak_danger": true,
+  "leak_danger_nodes": 30,
+  "life_lost": true,
+  "max_run_seconds": 0,
+  "new_enemy_type": true,
+  "next_wave_ready": false,
+  "path_activated": true,
+  "tower_blocked": true,
+  "tower_destroyed": true,
+  "wave_start": true
+ },
+ "battle": {
+  "gold": 5000,
+  "hero_enabled": true,
+  "level_difficulty": 3,
+  "level_idx": 2,
+  "level_mode": 1,
+  "lives": 20,
+  "lives_max": 20,
+  "locked_towers": [],
+  "mode_name": "campaign",
+  "next_wave_group_ready": false,
+  "score": 0,
+  "tick": 300,
+  "tick_length": 0.033333333333333,
+  "tick_ts": 10,
+  "tower_families": [
+   {
+    "allowed": true,
+    "allowed_specializations": [
+     "tower_ranger",
+     "tower_musketeer"
+    ],
+    "build_template": "tower_build_archer",
+    "family": "archer",
+    "max_tier": 4
+   },
+   {
+    "allowed": true,
+    "allowed_specializations": [
+     "tower_paladin",
+     "tower_barbarian"
+    ],
+    "build_template": "tower_build_barrack",
+    "family": "barrack",
+    "max_tier": 4
+   },
+   {
+    "allowed": true,
+    "allowed_specializations": [
+     "tower_arcane_wizard",
+     "tower_sorcerer"
+    ],
+    "build_template": "tower_build_mage",
+    "family": "mage",
+    "max_tier": 4
+   },
+   {
+    "allowed": true,
+    "allowed_specializations": [
+     "tower_bfg",
+     "tower_tesla"
+    ],
+    "build_template": "tower_build_engineer",
+    "family": "engineer",
+    "max_tier": 4
+   }
+  ],
+  "upgrades": {
+   "capped": [],
+   "effective": {
+    "archers": 0,
+    "barracks": 0,
+    "engineers": 0,
+    "mages": 0,
+    "rain": 0,
+    "reinforcements": 0
+   },
+   "order": [
+    "archers",
+    "barracks",
+    "mages",
+    "engineers",
+    "rain",
+    "reinforcements"
+   ],
+   "raw": {
+    "archers": 0,
+    "barracks": 0,
+    "engineers": 0,
+    "mages": 0,
+    "rain": 0,
+    "reinforcements": 0
+   }
+  },
+  "wave_group_number": 0,
+  "wave_group_total": 15,
+  "waves_finished": false
+ },
+ "enemies": [],
+ "event_epoch": 1,
+ "event_seq": 1,
+ "game": "kr1",
+ "gui_hidden": false,
+ "heroes": [],
+ "in_battle": true,
+ "notification_open": false,
+ "paths": [
+  {
+   "active": true,
+   "exit_pos": {
+    "x": 466,
+    "y": -53
+   },
+   "node_count": 287,
+   "path_index": 1,
+   "start_pos": {
+    "x": 1235,
+    "y": 557
+   },
+   "waypoints": [
+    {
+     "ni": 1,
+     "x": 1235,
+     "y": 557
+    },
+    {
+     "ni": 12,
+     "x": 1154,
+     "y": 555
+    },
+    {
+     "ni": 23,
+     "x": 1075,
+     "y": 540
+    },
+    {
+     "ni": 34,
+     "x": 1003,
+     "y": 505
+    },
+    {
+     "ni": 45,
+     "x": 923,
+     "y": 497
+    },
+    {
+     "ni": 56,
+     "x": 842,
+     "y": 497
+    },
+    {
+     "ni": 67,
+     "x": 762,
+     "y": 504
+    },
+    {
+     "ni": 78,
+     "x": 714,
+     "y": 564
+    },
+    {
+     "ni": 89,
+     "x": 689,
+     "y": 640
+    },
+    {
+     "ni": 100,
+     "x": 616,
+     "y": 668
+    },
+    {
+     "ni": 111,
+     "x": 553,
+     "y": 622
+    },
+    {
+     "ni": 122,
+     "x": 530,
+     "y": 544
+    },
+    {
+     "ni": 133,
+     "x": 468,
+     "y": 498
+    },
+    {
+     "ni": 144,
+     "x": 387,
+     "y": 495
+    },
+    {
+     "ni": 155,
+     "x": 311,
+     "y": 472
+    },
+    {
+     "ni": 166,
+     "x": 289,
+     "y": 399
+    },
+    {
+     "ni": 177,
+     "x": 349,
+     "y": 348
+    },
+    {
+     "ni": 188,
+     "x": 431,
+     "y": 344
+    },
+    {
+     "ni": 199,
+     "x": 510,
+     "y": 361
+    },
+    {
+     "ni": 210,
+     "x": 590,
+     "y": 363
+    },
+    {
+     "ni": 221,
+     "x": 652,
+     "y": 315
+    },
+    {
+     "ni": 232,
+     "x": 633,
+     "y": 241
+    },
+    {
+     "ni": 243,
+     "x": 556,
+     "y": 217
+    },
+    {
+     "ni": 254,
+     "x": 482,
+     "y": 187
+    },
+    {
+     "ni": 265,
+     "x": 465,
+     "y": 110
+    },
+    {
+     "ni": 276,
+     "x": 466,
+     "y": 29
+    },
+    {
+     "ni": 287,
+     "x": 466,
+     "y": -53
+    }
+   ]
+  }
+ ],
+ "pause_menu_open": false,
+ "paused": true,
+ "screen": "unknown",
+ "slot_1_protected": false,
+ "towers": [
+  {
+   "blocked": false,
+   "build_options": [
+    {
+     "action": "tw_upgrade",
+     "affordable": true,
+     "place": 1,
+     "price": 70,
+     "range": 140,
+     "target_template": "tower_archer_1",
+     "template": "tower_build_archer"
+    },
+    {
+     "action": "tw_upgrade",
+     "affordable": true,
+     "place": 2,
+     "price": 70,
+     "rally_range": 145,
+     "target_template": "tower_barrack_1",
+     "template": "tower_build_barrack"
+    },
+    {
+     "action": "tw_upgrade",
+     "affordable": true,
+     "place": 3,
+     "price": 100,
+     "range": 140,
+     "target_template": "tower_mage_1",
+     "template": "tower_build_mage"
+    },
+    {
+     "action": "tw_upgrade",
+     "affordable": true,
+     "place": 4,
+     "price": 125,
+     "range": 160,
+     "target_template": "tower_engineer_1",
+     "template": "tower_build_engineer"
+    }
+   ],
+   "can_be_sold": false,
+   "can_rally": false,
+   "constructing": false,
+   "holder_id": "1",
+   "id": 7,
+   "is_holder": true,
+   "level": 1,
+   "pos": {
+    "x": 624,
+    "y": 569
+   },
+   "power_options": [],
+   "rally_pos": {
+    "x": 701,
+    "y": 605
+   },
+   "range_offset": {
+    "x": 0,
+    "y": 12
+   },
+   "spent": 0,
+   "template_name": "tower_holder_grass",
+   "type": "holder",
+   "upgrade_options": []
+  },
+  {
+   "blocked": false,
+   "build_options": [
+    {
+     "action": "tw_upgrade",
+     "affordable": true,
+     "place": 1,
+     "price": 70,
+     "range": 140,
+     "target_template": "tower_archer_1",
+     "template": "tower_build_archer"
+    },
+    {
+     "action": "tw_upgrade",
+     "affordable": true,
+     "place": 2,
+     "price": 70,
+     "rally_range": 145,
+     "target_template": "tower_barrack_1",
+     "template": "tower_build_barrack"
+    },
+    {
+     "action": "tw_upgrade",
+     "affordable": true,
+     "place": 3,
+     "price": 100,
+     "range": 140,
+     "target_template": "tower_mage_1",
+     "template": "tower_build_mage"
+    },
+    {
+     "action": "tw_upgrade",
+     "affordable": true,
+     "place": 4,
+     "price": 125,
+     "range": 160,
+     "target_template": "tower_engineer_1",
+     "template": "tower_build_engineer"
+    }
+   ],
+   "can_be_sold": false,
+   "can_rally": false,
+   "constructing": false,
+   "holder_id": "2",
+   "id": 6,
+   "is_holder": true,
+   "level": 1,
+   "pos": {
+    "x": 448,
+    "y": 553
+   },
+   "power_options": [],
+   "rally_pos": {
+    "x": 539,
+    "y": 554
+   },
+   "range_offset": {
+    "x": 0,
+    "y": 12
+   },
+   "spent": 0,
+   "template_name": "tower_holder_grass",
+   "type": "holder",
+   "upgrade_options": []
+  },
+  {
+   "blocked": false,
+   "build_options": [
+    {
+     "action": "tw_upgrade",
+     "affordable": true,
+     "place": 1,
+     "price": 70,
+     "range": 140,
+     "target_template": "tower_archer_1",
+     "template": "tower_build_archer"
+    },
+    {
+     "action": "tw_upgrade",
+     "affordable": true,
+     "place": 2,
+     "price": 70,
+     "rally_range": 145,
+     "target_template": "tower_barrack_1",
+     "template": "tower_build_barrack"
+    },
+    {
+     "action": "tw_upgrade",
+     "affordable": true,
+     "place": 3,
+     "price": 100,
+     "range": 140,
+     "target_template": "tower_mage_1",
+     "template": "tower_build_mage"
+    },
+    {
+     "action": "tw_upgrade",
+     "affordable": true,
+     "place": 4,
+     "price": 125,
+     "range": 160,
+     "target_template": "tower_engineer_1",
+     "template": "tower_build_engineer"
+    }
+   ],
+   "can_be_sold": false,
+   "can_rally": false,
+   "constructing": false,
+   "holder_id": "3",
+   "id": 4,
+   "is_holder": true,
+   "level": 1,
+   "pos": {
+    "x": 378,
+    "y": 407
+   },
+   "power_options": [],
+   "rally_pos": {
+    "x": 378,
+    "y": 503
+   },
+   "range_offset": {
+    "x": 0,
+    "y": 12
+   },
+   "spent": 0,
+   "template_name": "tower_holder_grass",
+   "type": "holder",
+   "upgrade_options": []
+  },
+  {
+   "blocked": false,
+   "build_options": [
+    {
+     "action": "tw_upgrade",
+     "affordable": true,
+     "place": 1,
+     "price": 70,
+     "range": 140,
+     "target_template": "tower_archer_1",
+     "template": "tower_build_archer"
+    },
+    {
+     "action": "tw_upgrade",
+     "affordable": true,
+     "place": 2,
+     "price": 70,
+     "rally_range": 145,
+     "target_template": "tower_barrack_1",
+     "template": "tower_build_barrack"
+    },
+    {
+     "action": "tw_upgrade",
+     "affordable": true,
+     "place": 3,
+     "price": 100,
+     "range": 140,
+     "target_template": "tower_mage_1",
+     "template": "tower_build_mage"
+    },
+    {
+     "action": "tw_upgrade",
+     "affordable": true,
+     "place": 4,
+     "price": 125,
+     "range": 160,
+     "target_template": "tower_engineer_1",
+     "template": "tower_build_engineer"
+    }
+   ],
+   "can_be_sold": false,
+   "can_rally": false,
+   "constructing": false,
+   "holder_id": "4",
+   "id": 3,
+   "is_holder": true,
+   "level": 1,
+   "pos": {
+    "x": 553,
+    "y": 281
+   },
+   "power_options": [],
+   "rally_pos": {
+    "x": 539,
+    "y": 373
+   },
+   "range_offset": {
+    "x": 0,
+    "y": 12
+   },
+   "spent": 0,
+   "template_name": "tower_holder_grass",
+   "type": "holder",
+   "upgrade_options": []
+  },
+  {
+   "blocked": false,
+   "build_options": [
+    {
+     "action": "tw_upgrade",
+     "affordable": true,
+     "place": 1,
+     "price": 70,
+     "range": 140,
+     "target_template": "tower_archer_1",
+     "template": "tower_build_archer"
+    },
+    {
+     "action": "tw_upgrade",
+     "affordable": true,
+     "place": 2,
+     "price": 70,
+     "rally_range": 145,
+     "target_template": "tower_barrack_1",
+     "template": "tower_build_barrack"
+    },
+    {
+     "action": "tw_upgrade",
+     "affordable": true,
+     "place": 3,
+     "price": 100,
+     "range": 140,
+     "target_template": "tower_mage_1",
+     "template": "tower_build_mage"
+    },
+    {
+     "action": "tw_upgrade",
+     "affordable": true,
+     "place": 4,
+     "price": 125,
+     "range": 160,
+     "target_template": "tower_engineer_1",
+     "template": "tower_build_engineer"
+    }
+   ],
+   "can_be_sold": false,
+   "can_rally": false,
+   "constructing": false,
+   "holder_id": "5",
+   "id": 1,
+   "is_holder": true,
+   "level": 1,
+   "pos": {
+    "x": 564,
+    "y": 138
+   },
+   "power_options": [],
+   "rally_pos": {
+    "x": 559,
+    "y": 229
+   },
+   "range_offset": {
+    "x": 0,
+    "y": 12
+   },
+   "spent": 0,
+   "template_name": "tower_holder_grass",
+   "type": "holder",
+   "upgrade_options": []
+  },
+  {
+   "blocked": false,
+   "build_options": [
+    {
+     "action": "tw_upgrade",
+     "affordable": true,
+     "place": 1,
+     "price": 70,
+     "range": 140,
+     "target_template": "tower_archer_1",
+     "template": "tower_build_archer"
+    },
+    {
+     "action": "tw_upgrade",
+     "affordable": true,
+     "place": 2,
+     "price": 70,
+     "rally_range": 145,
+     "target_template": "tower_barrack_1",
+     "template": "tower_build_barrack"
+    },
+    {
+     "action": "tw_upgrade",
+     "affordable": true,
+     "place": 3,
+     "price": 100,
+     "range": 140,
+     "target_template": "tower_mage_1",
+     "template": "tower_build_mage"
+    },
+    {
+     "action": "tw_upgrade",
+     "affordable": true,
+     "place": 4,
+     "price": 125,
+     "range": 160,
+     "target_template": "tower_engineer_1",
+     "template": "tower_build_engineer"
+    }
+   ],
+   "can_be_sold": false,
+   "can_rally": false,
+   "constructing": false,
+   "holder_id": "6",
+   "id": 5,
+   "is_holder": true,
+   "level": 1,
+   "pos": {
+    "x": 623,
+    "y": 490
+   },
+   "power_options": [],
+   "rally_pos": {
+    "x": 717,
+    "y": 535
+   },
+   "range_offset": {
+    "x": 0,
+    "y": 12
+   },
+   "spent": 0,
+   "template_name": "tower_holder_grass",
+   "type": "holder",
+   "upgrade_options": []
+  },
+  {
+   "blocked": false,
+   "build_options": [
+    {
+     "action": "tw_upgrade",
+     "affordable": true,
+     "place": 1,
+     "price": 70,
+     "range": 140,
+     "target_template": "tower_archer_1",
+     "template": "tower_build_archer"
+    },
+    {
+     "action": "tw_upgrade",
+     "affordable": true,
+     "place": 2,
+     "price": 70,
+     "rally_range": 145,
+     "target_template": "tower_barrack_1",
+     "template": "tower_build_barrack"
+    },
+    {
+     "action": "tw_upgrade",
+     "affordable": true,
+     "place": 3,
+     "price": 100,
+     "range": 140,
+     "target_template": "tower_mage_1",
+     "template": "tower_build_mage"
+    },
+    {
+     "action": "tw_upgrade",
+     "affordable": true,
+     "place": 4,
+     "price": 125,
+     "range": 160,
+     "target_template": "tower_engineer_1",
+     "template": "tower_build_engineer"
+    }
+   ],
+   "can_be_sold": false,
+   "can_rally": false,
+   "constructing": false,
+   "holder_id": "7",
+   "id": 2,
+   "is_holder": true,
+   "level": 1,
+   "pos": {
+    "x": 455,
+    "y": 261
+   },
+   "power_options": [],
+   "rally_pos": {
+    "x": 433,
+    "y": 354
+   },
+   "range_offset": {
+    "x": 0,
+    "y": 12
+   },
+   "spent": 0,
+   "template_name": "tower_holder_grass",
+   "type": "holder",
+   "upgrade_options": []
+  }
+ ]
+}

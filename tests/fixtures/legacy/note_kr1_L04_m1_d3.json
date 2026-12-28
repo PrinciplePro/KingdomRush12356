@@ -1,0 +1,282 @@
+{
+  "key": {
+    "game_id": "kr1",
+    "level_idx": 4,
+    "level_mode": 1,
+    "level_difficulty": 3
+  },
+  "attempts_count": 2,
+  "best_stars": 3,
+  "observed_enemies": {
+    "enemy_goblin": {
+      "hp_max": 24,
+      "armor": 0.0,
+      "magic_armor": 0.0,
+      "flying": false,
+      "lives_cost": 1,
+      "first_seen_wave": 1
+    },
+    "enemy_fat_orc": {
+      "hp_max": 96,
+      "armor": 0.3,
+      "magic_armor": 0.0,
+      "flying": false,
+      "lives_cost": 1,
+      "first_seen_wave": 1
+    },
+    "enemy_shaman": {
+      "hp_max": 120,
+      "armor": 0.0,
+      "magic_armor": 0.85,
+      "flying": false,
+      "lives_cost": 1,
+      "first_seen_wave": 3
+    },
+    "enemy_bandit": {
+      "hp_max": 84,
+      "armor": 0.0,
+      "magic_armor": 0.0,
+      "flying": false,
+      "lives_cost": 1,
+      "first_seen_wave": 6
+    },
+    "enemy_wolf_small": {
+      "hp_max": 42,
+      "armor": 0.0,
+      "magic_armor": 0.0,
+      "flying": false,
+      "lives_cost": 1,
+      "first_seen_wave": 7
+    },
+    "enemy_ogre": {
+      "hp_max": 960,
+      "armor": 0.0,
+      "magic_armor": 0.0,
+      "flying": false,
+      "lives_cost": 3,
+      "first_seen_wave": 8
+    },
+    "enemy_brigand": {
+      "hp_max": 192,
+      "armor": 0.5,
+      "magic_armor": 0.0,
+      "flying": false,
+      "lives_cost": 1,
+      "first_seen_wave": 11
+    }
+  },
+  "observed_waves": {
+    "1": {
+      "paths": [
+        1,
+        2
+      ],
+      "enemies": {
+        "enemy_goblin": 20,
+        "enemy_fat_orc": 6
+      }
+    },
+    "2": {
+      "paths": [
+        1,
+        2
+      ],
+      "enemies": {
+        "enemy_fat_orc": 8,
+        "enemy_goblin": 20
+      }
+    },
+    "3": {
+      "paths": [
+        1,
+        2
+      ],
+      "enemies": {
+        "enemy_goblin": 20,
+        "enemy_shaman": 2,
+        "enemy_fat_orc": 5
+      }
+    },
+    "4": {
+      "paths": [
+        1,
+        2
+      ],
+      "enemies": {
+        "enemy_goblin": 50
+      }
+    },
+    "5": {
+      "paths": [
+        1,
+        2
+      ],
+      "enemies": {
+        "enemy_goblin": 20,
+        "enemy_fat_orc": 9,
+        "enemy_shaman": 2
+      }
+    },
+    "6": {
+      "paths": [
+        1,
+        2
+      ],
+      "enemies": {
+        "enemy_bandit": 9
+      }
+    },
+    "7": {
+      "paths": [
+        1,
+        2
+      ],
+      "enemies": {
+        "enemy_wolf_small": 14,
+        "enemy_bandit": 8
+      }
+    },
+    "8": {
+      "paths": [
+        1,
+        2
+      ],
+      "enemies": {
+        "enemy_fat_orc": 8,
+        "enemy_ogre": 2,
+        "enemy_shaman": 4
+      }
+    },
+    "9": {
+      "paths": [
+        1,
+        2
+      ],
+      "enemies": {
+        "enemy_bandit": 16,
+        "enemy_fat_orc": 14
+      }
+    },
+    "10": {
+      "paths": [
+        1,
+        2
+      ],
+      "enemies": {
+        "enemy_fat_orc": 7,
+        "enemy_bandit": 12,
+        "enemy_shaman": 6
+      }
+    },
+    "11": {
+      "paths": [
+        1,
+        2
+      ],
+      "enemies": {
+        "enemy_brigand": 8
+      }
+    },
+    "12": {
+      "paths": [
+        1,
+        2
+      ],
+      "enemies": {
+        "enemy_bandit": 9,
+        "enemy_brigand": 8,
+        "enemy_shaman": 6
+      }
+    },
+    "13": {
+      "paths": [
+        1,
+        2
+      ],
+      "enemies": {
+        "enemy_brigand": 14,
+        "enemy_bandit": 16,
+        "enemy_shaman": 4
+      }
+    }
+  },
+  "leak_facts": [
+    {
+      "wave": 2,
+      "path_index": 2,
+      "template_name": "enemy_fat_orc",
+      "occurrences": 1,
+      "max_lives_cost": 1,
+      "armor": 0.3,
+      "magic_armor": 0.0,
+      "flying": false,
+      "max_idle_gold": 0,
+      "unused_abilities_seen": [
+        "power_1"
+      ]
+    },
+    {
+      "wave": 4,
+      "path_index": 1,
+      "template_name": "enemy_goblin",
+      "occurrences": 2,
+      "max_lives_cost": 1,
+      "armor": 0.0,
+      "magic_armor": 0.0,
+      "flying": false,
+      "max_idle_gold": 80,
+      "unused_abilities_seen": []
+    },
+    {
+      "wave": 4,
+      "path_index": 2,
+      "template_name": "enemy_goblin",
+      "occurrences": 1,
+      "max_lives_cost": 1,
+      "armor": 0.0,
+      "magic_armor": 0.0,
+      "flying": false,
+      "max_idle_gold": 83,
+      "unused_abilities_seen": []
+    },
+    {
+      "wave": 5,
+      "path_index": 2,
+      "template_name": "enemy_goblin",
+      "occurrences": 1,
+      "max_lives_cost": 1,
+      "armor": 0.0,
+      "magic_armor": 0.0,
+      "flying": false,
+      "max_idle_gold": 50,
+      "unused_abilities_seen": [
+        "power_1"
+      ]
+    }
+  ],
+  "attempt_history": [
+    {
+      "ts": "20261227T055630Z",
+      "outcome": "in_progress",
+      "stars": 0,
+      "lives_left": 17,
+      "total_lives_lost": 3,
+      "root_causes": [],
+      "adjustments": [
+        "W4 leaked 3 goblins (P1x2, P2x1) because W2-W4 were early-called back-to-back in",
+        "Attempt 2: Open with T14+T04 Eng L1 + T15+T09 Barrack L1 (390g, 130g banked), ru"
+      ]
+    },
+    {
+      "ts": "20261227T060313Z",
+      "outcome": "victory",
+      "stars": 3,
+      "lives_left": 18,
+      "total_lives_lost": 2,
+      "root_causes": [
+        "UNUSED_ABILITIES_AT_LEAK"
+      ],
+      "adjustments": []
+    }
+  ]
+}

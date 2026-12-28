@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ctypes
 import json
 import os
 import socket
@@ -11,7 +10,6 @@ import sys
 import threading
 import time
 import unittest
-import zipfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -25,47 +23,9 @@ from tactics.bridge_client import (
     BridgeProtocolError,
     KRBridgeClient,
 )
-
-KRO_DIR = Path(r"D:\SteamLibrary\steamapps\common\Kingdom Rush Origins")
-KRO_LUA_DLL = KRO_DIR / "lua51.dll"
-KRO_EXE = KRO_DIR / "Kingdom Rush Origins.exe"
-LUA_ADAPTER = REPO_ROOT / "adapters" / "kr3" / "kr_ai_bridge.lua"
-LAUNCH_CMD = REPO_ROOT / "scripts" / "launch_kr3.cmd"
-
-
-class _ThreadedNDJSONServer:
-    """Tiny loopback TCP server for deterministic Python client tests."""
-
-    def __init__(self, handler_fn) -> None:
-        self._handler_fn = handler_fn
-        self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self._sock.bind(("127.0.0.1", 0))
-        self.port = self._sock.getsockname()[1]
-        self._sock.listen(4)
-        self._sock.settimeout(0.2)
-        self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._serve, daemon=True)
-
-    def start(self) -> None:
-        self._thread.start()
-
-    def stop(self) -> None:
-        self._stop.set()
-        self._thread.join(timeout=2.0)
-        self._sock.close()
-
-    def _serve(self) -> None:
-        while not self._stop.is_set():
-            try:
-                conn, _ = self._sock.accept()
-            except TimeoutError:
-                continue
-            except OSError:
-                break
-            with conn:
-                conn.settimeout(1.0)
-                self._handler_fn(conn)
+from tests.support.bridge import RawServer
+from tests.support.luajit import run_luajit
+from tests.support.paths import KR3_ADAPTER, KR3_EXE, KR3_LAUNCH_CMD, KR3_LUA_DLL
 
 
 class TestKRBridgeClient(unittest.TestCase):
@@ -102,7 +62,7 @@ class TestKRBridgeClient(unittest.TestCase):
             # Consume req #3 cleanly
             conn.recv(4096)
 
-        srv = _ThreadedNDJSONServer(handler)
+        srv = RawServer(handler)
         srv.start()
         try:
             with KRBridgeClient(port=srv.port, timeout=2.0) as client:
@@ -126,7 +86,7 @@ class TestKRBridgeClient(unittest.TestCase):
             else:
                 conn.sendall(b"{broken-json\n")
 
-        srv = _ThreadedNDJSONServer(handler)
+        srv = RawServer(handler)
         srv.start()
         try:
             with KRBridgeClient(port=srv.port, timeout=2.0) as client:
@@ -252,7 +212,7 @@ class TestSmokePhase1ADryRun(unittest.TestCase):
 
         sim_thread = threading.Thread(target=sim_loop, daemon=True)
         sim_thread.start()
-        srv = _ThreadedNDJSONServer(handler)
+        srv = RawServer(handler)
         srv.start()
         try:
             res = run_smoke(host="127.0.0.1", port=srv.port, pause_wait=0.15, resume_wait=0.2, auto_pause_sec=0.15)
@@ -267,37 +227,13 @@ class TestSmokePhase1ADryRun(unittest.TestCase):
             sim_thread.join(timeout=2.0)
 
 
-@unittest.skipUnless(KRO_LUA_DLL.exists() and KRO_EXE.exists(), "KRO LuaJIT DLL not available")
+@unittest.skipUnless(KR3_LUA_DLL.exists() and KR3_EXE.exists(), "KRO LuaJIT DLL not available")
 class TestLuaJIT204AdapterRuntime(unittest.TestCase):
     """Compiles and executes adapters/kr3/kr_ai_bridge.lua inside the real KR3 LuaJIT 2.0.4 VM + game lib/json.lua."""
 
     def test_real_luajit_syntax_framing_guard_and_autopause(self) -> None:
-        lua = ctypes.CDLL(str(KRO_LUA_DLL))
-        lua.luaL_newstate.restype = ctypes.c_void_p
-        lua.luaL_openlibs.argtypes = [ctypes.c_void_p]
-        lua.luaL_loadbuffer.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p]
-        lua.luaL_loadbuffer.restype = ctypes.c_int
-        lua.lua_pcall.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int]
-        lua.lua_pcall.restype = ctypes.c_int
-        lua.lua_tolstring.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_size_t)]
-        lua.lua_tolstring.restype = ctypes.c_char_p
-        lua.lua_setfield.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_char_p]
-        lua.lua_close.argtypes = [ctypes.c_void_p]
-
-        LUA_GLOBALSINDEX = -10002
-        L = lua.luaL_newstate()
-        self.assertIsNotNone(L)
-        try:
-            lua.luaL_openlibs(L)
-            # Load real game lib/json.lua from KRO exe archive (strictly read-only!)
-            with zipfile.ZipFile(KRO_EXE, "r") as zf:
-                json_bc = zf.read("lib/json.lua")
-            self.assertEqual(lua.luaL_loadbuffer(L, json_bc, len(json_bc), b"@lib/json.lua"), 0)
-            self.assertEqual(lua.lua_pcall(L, 0, 1, 0), 0)
-            lua.lua_setfield(L, LUA_GLOBALSINDEX, b"_REAL_JSON")
-
-            adapter_path_lua = str(LUA_ADAPTER).replace("\\", "/")
-            harness = f"""
+        adapter_path_lua = str(KR3_ADAPTER).replace("\\", "/")
+        harness = f"""
 package.loaded["json"] = _REAL_JSON
 
 -- Mock non-blocking LuaSocket server/client verifying reuseaddr, 127.0.0.1:18770, partial & glued framing
@@ -554,27 +490,14 @@ assert(sp_out.ok == false and sp_out.error.code == "NOT_IN_BATTLE")
 
 return "LUAJIT_ALL_PASS"
 """
-            code_bytes = harness.encode("utf-8")
-            rc = lua.luaL_loadbuffer(L, code_bytes, len(code_bytes), b"@test_harness")
-            if rc != 0:
-                sz = ctypes.c_size_t()
-                err = lua.lua_tolstring(L, -1, ctypes.byref(sz)).decode("utf-8", "replace")
-                self.fail(f"LuaJIT load error: {err}")
-            rc = lua.lua_pcall(L, 0, 1, 0)
-            sz = ctypes.c_size_t()
-            out = lua.lua_tolstring(L, -1, ctypes.byref(sz)).decode("utf-8", "replace")
-            if rc != 0:
-                self.fail(f"LuaJIT runtime test failed: {out}")
-            self.assertEqual(out, "LUAJIT_ALL_PASS")
-        finally:
-            lua.lua_close(L)
+        self.assertEqual(run_luajit(KR3_LUA_DLL, KR3_EXE, harness), "LUAJIT_ALL_PASS")
 
 
 class TestLaunchWrapperCmd(unittest.TestCase):
     def test_launch_kr3_cmd_sets_lua_path_and_forwards_args(self) -> None:
         probe = "import json, os, sys; print(json.dumps({'lua_path': os.environ.get('LUA_PATH'), 'argv': sys.argv[1:]}))"
         res = subprocess.run(
-            [str(LAUNCH_CMD), sys.executable, "-c", probe],
+            [str(KR3_LAUNCH_CMD), sys.executable, "-c", probe],
             capture_output=True,
             text=True,
             check=True,
@@ -591,7 +514,7 @@ class TestLaunchWrapperCmd(unittest.TestCase):
 
     def test_launch_kr3_cmd_no_args_fails_fast(self) -> None:
         res = subprocess.run(
-            [str(LAUNCH_CMD)],
+            [str(KR3_LAUNCH_CMD)],
             capture_output=True,
             text=True,
         )

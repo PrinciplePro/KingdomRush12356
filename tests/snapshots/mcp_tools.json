@@ -1,0 +1,176 @@
+{
+ "instructions": "Tactical companion for Kingdom Rush (KR1 / KR2 Frontiers / KR3 Origins). Use observe() to inspect battlefield digest (set include_map=True for 2D overlay), inspect() for tower cards, topology, this run's seen enemies, stage notes and blackbox attribution, act(orders) for fail-fast native gameplay actions while paused, and execute(max_seconds, pause_on, gold_trigger) to advance time until the next tactical event.",
+ "tools": [
+  {
+   "description": "Read a compact tactical digest of the current battle (lane pressure, skull-flag next_wave preview with seen/unseen mask, top threats with control/immunity tags, 1s lead strike clusters, choke slots, tower block_info/special_actions/refund_gold/soldiers/affordable & shortfall hints, heroes with lv/xp_pct/state/idle_sec/near_tower/revive_sec/skills/clones, xp_stalled_sec after 12 combat seconds, rally covered_by tower IDs, exit_fallback, special_holder (inspect tower for costs), abilities, tactical interactables, special mode caps/locked_towers/hero_enabled, gui_hidden, notification_open, and incremental events). Set include_map=True to also return a native 2D tactical overlay image (<=1024px) saved per game_id.",
+   "input_schema": {
+    "properties": {
+     "include_map": {
+      "default": false,
+      "type": "boolean"
+     },
+     "since_event_seq": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null
+     }
+    },
+    "type": "object"
+   },
+   "name": "observe"
+  },
+  {
+   "description": "Deep read-only inspection without bloating observe(). target: 'topology' (full holder coverage, choke points, rally candidates, lead clusters), 'tower' (special_holder costs, units, damage types, power prices, first_full_cooldown, shortfalls, coverage. Use stats over localized descriptions for numbers. Arrays follow skill rank. A false first_full_cooldown does not bypass targeting, charge or proc conditions), 'enemies' (only enemies seen on the board this run, first wave, immunities and dodge scope), 'loadout' (opening static dossier: challenge rules/mode/lives_max/tower families, effective & raw star upgrades with cap diffs, self-describing hero cards with combat_profile/progression/localized skills & effective params, and ability upgrade levels), 'notes' (dimension-isolated hard facts & observed_waves for this stage, plus loadout_changed alert when hero/skills/upgrades changed), 'blackbox' (current run attribution & leak tower snapshots), or 'waves' (requires allow_wave_peek=True).",
+   "input_schema": {
+    "properties": {
+     "allow_wave_peek": {
+      "default": false,
+      "type": "boolean"
+     },
+     "holder_id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null
+     },
+     "target": {
+      "default": "topology",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "inspect"
+  },
+  {
+   "description": "Slot 3 only. Execute 1 or more native gameplay write orders sequentially (Fail-Fast on first error). If a purchase returns settled=false it is pending. Observe settlement before reordering. Allowed cmds: build_tower, upgrade_tower, buy_tower_power, sell_tower, set_rally_point, move_hero (x,y or near_tower='T#', optional hero_id including clones, offset='front' toward spawn, 'center' default or 'back' toward exit, optional path_index for front/back), cast_ability, click_entity (entity_id or holder_id/tower_id unblock shortcut, clicks=1..10), buy_tower_soldier, buy_tower_attack, point_tower, send_next_wave, dismiss_notification, restart_level, set_paused. Optional adjustments: short factual notes to attach to stage notes on restart.",
+   "input_schema": {
+    "properties": {
+     "adjustments": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null
+     },
+     "orders": {
+      "items": {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "orders"
+    ],
+    "type": "object"
+   },
+   "name": "act"
+  },
+  {
+   "description": "Slot 3 only. Configure auto-pause triggers (pause_on supports wave_start, new_enemy_type, leak_danger, hero_died, hero_ready, hero_level_up, life_lost, tower_blocked, tower_destroyed, next_wave_ready, path_activated, build_complete; default includes hero_ready; leak_danger supports two-tier warning/critical thresholds via leak_danger_nodes / leak_critical_nodes / leak_critical_eta), unpause battle to advance up to max_seconds of simulation time, and block until a trigger, battle outcome, cutscene end, or popup occurs. Returns the fresh observe digest, incremental events, stop_reason, and attribution.",
+   "input_schema": {
+    "properties": {
+     "gold_trigger": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null
+     },
+     "hero_low_hp": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null
+     },
+     "include_map": {
+      "default": false,
+      "type": "boolean"
+     },
+     "leak_critical_eta": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null
+     },
+     "leak_critical_nodes": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null
+     },
+     "leak_danger_nodes": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null
+     },
+     "max_seconds": {
+      "default": 8.0,
+      "type": "number"
+     },
+     "pause_on": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null
+     }
+    },
+    "type": "object"
+   },
+   "name": "execute"
+  }
+ ]
+}

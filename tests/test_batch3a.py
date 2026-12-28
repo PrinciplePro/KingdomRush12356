@@ -10,45 +10,13 @@ from unittest.mock import Mock
 
 from mcp_bridge.session import ALLOWED_ACT_COMMANDS, TacticalSession
 from tactics.bridge_client import BridgeCommandError, BridgeConnectionError, BridgeProtocolError, KRBridgeClient
-from tests.test_batch2 import _CallbackBridgeServer, _run_native
-from tests.test_phase3 import _make_initial_state, _MockBridgeServer
-
-
-_BATTLE = """
-local store = {
-    level_idx = 1, level_mode = GAME_MODE_CAMPAIGN, level_difficulty = 3, level = {},
-    wave_group_number = 0, wave_group_total = 15, lives = 20, player_gold = 300,
-    tick = 300, tick_ts = 10, ts = 10, tick_length = 1/30, paused = true, entities = {},
-}
-local gui = { pauseview = { hidden = true }, notiview = { hidden = true }, list_heroes = function() return {} end }
-local function tick()
-    store.tick = store.tick + 1
-    store.tick_ts = store.tick_ts + store.tick_length
-end
-simulation.do_tick = tick
-game = { store = store, game_gui = gui, simulation = simulation }
-director = { active_item = game }
-local bridge = require("kr_ai_bridge")
-bridge:init()
-local function send(cmd, params)
-    return bridge.dispatch_request({ cmd = cmd, params = params })
-end
-local function call(cmd, params)
-    local r = send(cmd, params)
-    assert(r.ok, r.error and r.error.message)
-    return r.data
-end
-local function spawn(name)
-    local e = E:create_entity(name)
-    store.entities[e.id] = e
-    return e
-end
-"""
+from tests.support.bridge import CallbackBridgeServer, MockBridgeServer, make_initial_state
+from tests.support.luajit import BATTLE, run_native
 
 
 class TestNativeBatch3A(unittest.TestCase):
     def run_native(self, gid: str, body: str) -> None:
-        self.assertTrue(_run_native(gid, _BATTLE + body + '\nreturn _REAL_JSON.encode({ok=true})')["ok"])
+        self.assertTrue(run_native(gid, BATTLE + body + '\nreturn _REAL_JSON.encode({ok=true})')["ok"])
 
     def test_all_writes_slot3_only_reads_and_manual_play_untouched(self) -> None:
         commands = sorted(ALLOWED_ACT_COMMANDS | {"configure_auto_pause"})
@@ -248,7 +216,7 @@ class TestSessionBatch3A(unittest.TestCase):
         self.session = TacticalSession(data_dir=tmp.name, poll_interval=0)
         self.client = Mock()
         self.session._client = self.client
-        self.state = _make_initial_state()
+        self.state = make_initial_state()
         self.client.get_state.return_value = self.state
         self.client.get_events.return_value = {"events": [], "last_seq": 0}
 
@@ -286,7 +254,7 @@ class TestSessionBatch3A(unittest.TestCase):
                 dropped_events=start - 1,
             )}
 
-        server = self.enterContext(_CallbackBridgeServer(handler))
+        server = self.enterContext(CallbackBridgeServer(handler))
         self.session._client = KRBridgeClient(port=server.port)
         self.addCleanup(self.session.close)
         replay, _ = self.session.observe(since_event_seq=500)
@@ -448,7 +416,7 @@ class TestSessionBatch3A(unittest.TestCase):
         self.assertEqual(fact["before_loss"], dict(warnings=[0], decisions=[0], actions=[0, 1, 2]))
 
     def test_same_tick_after_loss_is_excluded_and_replay_does_not_skip_terminal_events(self) -> None:
-        server = _MockBridgeServer()
+        server = MockBridgeServer()
         self.addCleanup(server.close)
         self.session._client = KRBridgeClient(port=server.port)
         self.addCleanup(self.session.close)

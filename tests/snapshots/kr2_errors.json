@@ -1,0 +1,1823 @@
+{
+ "errors": [
+  {
+   "cmd": "set_paused",
+   "params": [],
+   "reply": {
+    "error": {
+     "code": "INVALID_PARAMS",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Field 'paused' must be a boolean"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "set_paused",
+   "params": {
+    "paused": "yes"
+   },
+   "reply": {
+    "error": {
+     "code": "INVALID_PARAMS",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Field 'paused' must be a boolean"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "configure_auto_pause",
+   "params": {
+    "wave_start": 1
+   },
+   "reply": {
+    "error": {
+     "code": "INVALID_PARAMS",
+     "message": "Field 'wave_start' must be a boolean"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "configure_auto_pause",
+   "params": {
+    "leak_danger_nodes": -1
+   },
+   "reply": {
+    "error": {
+     "code": "INVALID_PARAMS",
+     "message": "Field 'leak_danger_nodes' must be a non-negative number"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "configure_auto_pause",
+   "params": {
+    "leak_critical_nodes": "x"
+   },
+   "reply": {
+    "error": {
+     "code": "INVALID_PARAMS",
+     "message": "Field 'leak_critical_nodes' must be a non-negative number"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "configure_auto_pause",
+   "params": {
+    "leak_critical_eta": -1
+   },
+   "reply": {
+    "error": {
+     "code": "INVALID_PARAMS",
+     "message": "Field 'leak_critical_eta' must be a non-negative number"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "configure_auto_pause",
+   "params": {
+    "max_run_seconds": -1
+   },
+   "reply": {
+    "error": {
+     "code": "INVALID_PARAMS",
+     "message": "Field 'max_run_seconds' must be a non-negative number"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "configure_auto_pause",
+   "params": {
+    "gold_threshold": -1
+   },
+   "reply": {
+    "error": {
+     "code": "INVALID_PARAMS",
+     "message": "Field 'gold_threshold' must be a non-negative number"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "configure_auto_pause",
+   "params": {
+    "hero_low_hp": 1
+   },
+   "reply": {
+    "error": {
+     "code": "INVALID_PARAMS",
+     "message": "Field 'hero_low_hp' must be in [0, 1)"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "build_tower",
+   "params": [],
+   "reply": {
+    "error": {
+     "code": "INVALID_PARAMS",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Field 'template' must be a non-empty string"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "build_tower",
+   "params": {
+    "holder_id": "none",
+    "template": "tower_build_archer"
+   },
+   "reply": {
+    "error": {
+     "code": "INVALID_TARGET",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Tower holder not found"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "build_tower",
+   "params": {
+    "holder_id": "06",
+    "template": "nope"
+   },
+   "reply": {
+    "error": {
+     "code": "INVALID_BUILD_OPTION",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Template not buildable on this holder: nope"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "build_tower",
+   "params": {
+    "holder_id": "04",
+    "template": "tower_build_archer"
+   },
+   "reply": {
+    "error": {
+     "code": "NOT_A_HOLDER",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Target entity is already a built tower; use upgrade_tower"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "upgrade_tower",
+   "params": {
+    "holder_id": "none"
+   },
+   "reply": {
+    "error": {
+     "code": "INVALID_TARGET",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Tower not found"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "upgrade_tower",
+   "params": {
+    "holder_id": "04",
+    "template": "nope"
+   },
+   "reply": {
+    "error": {
+     "code": "INVALID_UPGRADE",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Template is not a valid upgrade for this tower: nope"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "upgrade_tower",
+   "params": {
+    "holder_id": "06"
+   },
+   "reply": {
+    "error": {
+     "code": "IS_EMPTY_HOLDER",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Target is an empty tower holder; use build_tower"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "buy_tower_power",
+   "params": {
+    "holder_id": "04"
+   },
+   "reply": {
+    "error": {
+     "code": "INVALID_PARAMS",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Field 'power' must be a non-empty string"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "buy_tower_power",
+   "params": {
+    "holder_id": "none",
+    "power": "x"
+   },
+   "reply": {
+    "error": {
+     "code": "INVALID_TARGET",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Tower not found"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "buy_tower_power",
+   "params": {
+    "holder_id": "04",
+    "power": "x"
+   },
+   "reply": {
+    "error": {
+     "code": "INVALID_POWER",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Power not available on this tower: x"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "sell_tower",
+   "params": {
+    "holder_id": "none"
+   },
+   "reply": {
+    "error": {
+     "code": "INVALID_TARGET",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Tower not found"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "sell_tower",
+   "params": {
+    "holder_id": "06"
+   },
+   "reply": {
+    "error": {
+     "code": "CANNOT_SELL_HOLDER",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Cannot sell an empty tower holder"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "set_rally_point",
+   "params": {
+    "holder_id": "04"
+   },
+   "reply": {
+    "error": {
+     "code": "INVALID_PARAMS",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Fields 'x' and 'y' must be finite numbers"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "set_rally_point",
+   "params": {
+    "holder_id": "none",
+    "x": 1,
+    "y": 1
+   },
+   "reply": {
+    "error": {
+     "code": "INVALID_TARGET",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Tower not found"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "set_rally_point",
+   "params": {
+    "holder_id": "03",
+    "x": 1,
+    "y": 1
+   },
+   "reply": {
+    "error": {
+     "code": "NOT_A_BARRACK",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Target tower does not support rally points"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "set_rally_point",
+   "params": {
+    "holder_id": "04",
+    "x": 9999,
+    "y": 9999
+   },
+   "reply": {
+    "error": {
+     "code": "OUT_OF_RANGE",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Rally point is outside barrack rally range"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "move_hero",
+   "params": [],
+   "reply": {
+    "error": {
+     "code": "INVALID_PARAMS",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Must provide finite numbers 'x' and 'y', or 'near_tower' (e.g. 'T3')"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "move_hero",
+   "params": {
+    "hero_id": -1,
+    "x": 1,
+    "y": 1
+   },
+   "reply": {
+    "error": {
+     "code": "INVALID_TARGET",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Hero not found: -1"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "move_hero",
+   "params": {
+    "x": -900,
+    "y": -900
+   },
+   "reply": {
+    "error": {
+     "code": "INVALID_TERRAIN",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Hero destination has no valid path node nearby"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "move_hero",
+   "params": {
+    "near_tower": "T404"
+   },
+   "reply": {
+    "error": {
+     "code": "INVALID_TARGET",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Tower slot not found for near_tower: T404"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "move_hero",
+   "params": {
+    "near_tower": "T04",
+    "offset": "left"
+   },
+   "reply": {
+    "error": {
+     "code": "INVALID_PARAMS",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Use near_tower with front, center or back. path_index requires front/back."
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "move_hero",
+   "params": {
+    "near_tower": "T04",
+    "offset": "front",
+    "path_index": 99
+   },
+   "reply": {
+    "error": {
+     "code": "INVALID_TARGET",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "No legal nearby anchor on requested active path"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "cast_ability",
+   "params": [],
+   "reply": {
+    "error": {
+     "code": "INVALID_ABILITY",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Specify valid 'ability_id' ('power_1'/'power_2') or 'slot' (1/2)"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "cast_ability",
+   "params": {
+    "ability_id": "nope"
+   },
+   "reply": {
+    "error": {
+     "code": "INVALID_ABILITY",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Specify valid 'ability_id' ('power_1'/'power_2') or 'slot' (1/2)"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "cast_ability",
+   "params": {
+    "slot": 9,
+    "x": 1,
+    "y": 1
+   },
+   "reply": {
+    "error": {
+     "code": "INVALID_ABILITY",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Specify valid 'ability_id' ('power_1'/'power_2') or 'slot' (1/2)"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "cast_ability",
+   "params": {
+    "slot": 1
+   },
+   "reply": {
+    "error": {
+     "code": "INVALID_PARAMS",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Fields 'x' and 'y' must be finite numbers for targeted ability power_1"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "cast_ability",
+   "params": {
+    "slot": 1,
+    "x": -900,
+    "y": -900
+   },
+   "reply": {
+    "error": {
+     "code": "INVALID_TERRAIN",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "power_1 target is not near a valid path or water tile"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "cast_ability",
+   "params": {
+    "slot": 2,
+    "x": -900,
+    "y": -900
+   },
+   "reply": {
+    "error": {
+     "code": "INVALID_TERRAIN",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "power_2 target has no valid path node nearby"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "click_entity",
+   "params": [],
+   "reply": {
+    "error": {
+     "code": "INVALID_PARAMS",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Must provide 'entity_id', 'holder_id', or 'tower_id'"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "click_entity",
+   "params": {
+    "entity_id": -1
+   },
+   "reply": {
+    "error": {
+     "code": "INVALID_TARGET",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Entity not found: -1"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "click_entity",
+   "params": {
+    "entity_id": 16
+   },
+   "reply": {
+    "error": {
+     "code": "NOT_INTERACTABLE",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Entity is not a legal tactical interactable: hero_alric"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "click_entity",
+   "params": {
+    "clicks": 0,
+    "entity_id": 16
+   },
+   "reply": {
+    "error": {
+     "code": "INVALID_PARAMS",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Field 'clicks' must be an integer between 1 and 10"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "click_entity",
+   "params": {
+    "holder_id": "none"
+   },
+   "reply": {
+    "error": {
+     "code": "INVALID_TARGET",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Tower not found for unblock shortcut"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "click_entity",
+   "params": {
+    "holder_id": "04"
+   },
+   "reply": {
+    "error": {
+     "code": "TOWER_NOT_BLOCKED",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Target tower is not currently blocked"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "buy_tower_soldier",
+   "params": {
+    "holder_id": "none"
+   },
+   "reply": {
+    "error": {
+     "code": "INVALID_TARGET",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Tower not found"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "buy_tower_soldier",
+   "params": {
+    "holder_id": "04"
+   },
+   "reply": {
+    "error": {
+     "code": "NO_SOLDIER_AVAILABLE",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Tower does not support tw_buy_soldier"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "buy_tower_attack",
+   "params": {
+    "holder_id": "none"
+   },
+   "reply": {
+    "error": {
+     "code": "INVALID_TARGET",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Tower not found"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "buy_tower_attack",
+   "params": {
+    "holder_id": "03"
+   },
+   "reply": {
+    "error": {
+     "code": "ACTION_UNAVAILABLE",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Tower does not support tw_buy_attack"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "point_tower",
+   "params": [],
+   "reply": {
+    "error": {
+     "code": "INVALID_TARGET",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Tower not found"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "point_tower",
+   "params": {
+    "holder_id": "none",
+    "x": 1,
+    "y": 1
+   },
+   "reply": {
+    "error": {
+     "code": "INVALID_TARGET",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Tower not found"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "point_tower",
+   "params": {
+    "holder_id": "03",
+    "x": 1,
+    "y": 1
+   },
+   "reply": {
+    "error": {
+     "code": "ACTION_UNAVAILABLE",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Tower does not support tw_point"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "send_next_wave",
+   "reply": {
+    "error": {
+     "code": "WAVE_NOT_READY",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Next wave is not ready to be called early"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "dismiss_notification",
+   "reply": {
+    "error": {
+     "code": "NO_NOTIFICATION_OPEN",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "No in-game notification popup is currently open"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "get_events",
+   "params": {
+    "ack_seq": -1
+   },
+   "reply": {
+    "error": {
+     "code": "INVALID_PARAMS",
+     "message": "Invalid event acknowledgement"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "get_events",
+   "params": {
+    "event_epoch": -1
+   },
+   "reply": {
+    "error": {
+     "code": "BATTLE_CHANGED",
+     "message": "Event stream reset during retrieval"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "nope",
+   "reply": {
+    "error": {
+     "code": "UNKNOWN_COMMAND",
+     "message": "Unsupported command: nope"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "send_next_wave",
+   "label": "last wave out",
+   "reply": {
+    "error": {
+     "code": "WAVES_FINISHED",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 4860,
+       "gold_before": 4860,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "All waves have already been spawned"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "build_tower",
+   "label": "no gold",
+   "params": {
+    "holder_id": "06",
+    "template": "tower_build_archer"
+   },
+   "reply": {
+    "error": {
+     "code": "INSUFFICIENT_GOLD",
+     "detail": {
+      "gold": 0,
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 0,
+       "gold_before": 0,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      },
+      "required": 70
+     },
+     "message": "Need 70 gold, have 0"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "upgrade_tower",
+   "label": "no gold",
+   "params": {
+    "holder_id": "04"
+   },
+   "reply": {
+    "error": {
+     "code": "INSUFFICIENT_GOLD",
+     "detail": {
+      "gold": 0,
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 0,
+       "gold_before": 0,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      },
+      "required": 110
+     },
+     "message": "Need 110 gold, have 0"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "build_tower",
+   "label": "locked",
+   "params": {
+    "holder_id": "06",
+    "template": "tower_build_archer"
+   },
+   "reply": {
+    "error": {
+     "code": "TOWER_LOCKED",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 5000,
+       "gold_before": 5000,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Tower template is locked in this stage: tower_build_archer"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "build_tower",
+   "label": "blocked holder",
+   "params": {
+    "holder_id": "06",
+    "template": "tower_build_archer"
+   },
+   "reply": {
+    "error": {
+     "code": "HOLDER_BLOCKED",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 5000,
+       "gold_before": 5000,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Tower holder is blocked; use upgrade_tower to unblock first"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "upgrade_tower",
+   "label": "blocked tower",
+   "params": {
+    "holder_id": "03",
+    "power": "x",
+    "x": 1,
+    "y": 1
+   },
+   "reply": {
+    "error": {
+     "code": "TOWER_BLOCKED",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 5000,
+       "gold_before": 5000,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Tower is currently blocked; unblock it first"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "sell_tower",
+   "label": "blocked tower",
+   "params": {
+    "holder_id": "03",
+    "power": "x",
+    "x": 1,
+    "y": 1
+   },
+   "reply": {
+    "error": {
+     "code": "TOWER_BLOCKED",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 5000,
+       "gold_before": 5000,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Cannot sell a blocked tower; unblock it first"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "buy_tower_power",
+   "label": "blocked tower",
+   "params": {
+    "holder_id": "03",
+    "power": "x",
+    "x": 1,
+    "y": 1
+   },
+   "reply": {
+    "error": {
+     "code": "TOWER_BLOCKED",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 5000,
+       "gold_before": 5000,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Tower is currently blocked; unblock it first"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "set_rally_point",
+   "label": "blocked tower",
+   "params": {
+    "holder_id": "03",
+    "power": "x",
+    "x": 1,
+    "y": 1
+   },
+   "reply": {
+    "error": {
+     "code": "TOWER_BLOCKED",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 5000,
+       "gold_before": 5000,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Cannot set rally point while tower is blocked"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "click_entity",
+   "label": "blocked tower",
+   "params": {
+    "holder_id": "03",
+    "power": "x",
+    "x": 1,
+    "y": 1
+   },
+   "reply": {
+    "error": {
+     "code": "NOT_CLICKABLE",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 5000,
+       "gold_before": 5000,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Tower blocker is timed-only and cannot be clicked to unblock"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "move_hero",
+   "label": "dead hero",
+   "params": {
+    "x": 1,
+    "y": 1
+   },
+   "reply": {
+    "error": {
+     "code": "HERO_DEAD",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 5000,
+       "gold_before": 5000,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Cannot move hero while dead"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "move_hero",
+   "label": "no hero",
+   "params": {
+    "x": 1,
+    "y": 1
+   },
+   "reply": {
+    "error": {
+     "code": "HERO_ABSENT",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 5000,
+       "gold_before": 5000,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "No hero entity is currently on the battlefield"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "cast_ability",
+   "label": "ability locked",
+   "params": {
+    "slot": 1,
+    "x": 1,
+    "y": 1
+   },
+   "reply": {
+    "error": {
+     "code": "ABILITY_LOCKED",
+     "detail": {
+      "ability": {
+       "cooldown_total": 60,
+       "disabled": false,
+       "id": "power_1",
+       "kind": "spell",
+       "mode": "locked",
+       "ready": false,
+       "slot": 1,
+       "target_mode": "point",
+       "unusable_reason": "ABILITY_LOCKED",
+       "upgrade_class": "rain",
+       "usable": false
+      },
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 5000,
+       "gold_before": 5000,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Ability cannot be cast: ABILITY_LOCKED"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "cast_ability",
+   "label": "ability cooldown",
+   "params": {
+    "slot": 1,
+    "x": 1,
+    "y": 1
+   },
+   "reply": {
+    "error": {
+     "code": "ABILITY_COOLDOWN",
+     "detail": {
+      "ability": {
+       "cooldown_remaining": 0,
+       "cooldown_total": 60,
+       "disabled": false,
+       "id": "power_1",
+       "kind": "spell",
+       "mode": "cooldown",
+       "ready": false,
+       "slot": 1,
+       "target_mode": "point",
+       "unusable_reason": "ABILITY_COOLDOWN",
+       "upgrade_class": "rain",
+       "usable": false
+      },
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 5000,
+       "gold_before": 5000,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Ability cannot be cast: ABILITY_COOLDOWN"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "cast_ability",
+   "label": "ability mystery",
+   "params": {
+    "slot": 1,
+    "x": 1,
+    "y": 1
+   },
+   "reply": {
+    "error": {
+     "code": "ABILITY_DISABLED",
+     "detail": {
+      "ability": {
+       "cooldown_remaining": 0,
+       "cooldown_total": 60,
+       "disabled": false,
+       "id": "power_1",
+       "kind": "spell",
+       "mode": "mystery",
+       "ready": false,
+       "slot": 1,
+       "target_mode": "point",
+       "unusable_reason": "ABILITY_DISABLED",
+       "upgrade_class": "rain",
+       "usable": false
+      },
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 5000,
+       "gold_before": 5000,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Ability cannot be cast: ABILITY_DISABLED"
+    },
+    "ok": false
+   }
+  },
+  {
+   "cmd": "cast_ability",
+   "label": "no button",
+   "params": {
+    "slot": 1,
+    "x": 1,
+    "y": 1
+   },
+   "reply": {
+    "error": {
+     "code": "ABILITY_UNAVAILABLE",
+     "detail": {
+      "receipt": {
+       "event_seq": 1,
+       "gold_after": 5000,
+       "gold_before": 5000,
+       "tick": 302,
+       "tick_ts": 10.066666666667,
+       "wave": 0
+      }
+     },
+     "message": "Ability button not found: power_1"
+    },
+    "ok": false
+   }
+  }
+ ],
+ "gates": {
+  "cutscene": {
+   "build_tower": "GUI_HIDDEN: Write blocked: Boss cutscene/hide-gui is active",
+   "buy_tower_attack": "GUI_HIDDEN: Write blocked: Boss cutscene/hide-gui is active",
+   "buy_tower_power": "GUI_HIDDEN: Write blocked: Boss cutscene/hide-gui is active",
+   "buy_tower_soldier": "GUI_HIDDEN: Write blocked: Boss cutscene/hide-gui is active",
+   "cast_ability": "GUI_HIDDEN: Write blocked: Boss cutscene/hide-gui is active",
+   "click_entity": "GUI_HIDDEN: Write blocked: Boss cutscene/hide-gui is active",
+   "dismiss_notification": "GUI_HIDDEN: Write blocked: Boss cutscene/hide-gui is active",
+   "move_hero": "GUI_HIDDEN: Write blocked: Boss cutscene/hide-gui is active",
+   "point_tower": "GUI_HIDDEN: Write blocked: Boss cutscene/hide-gui is active",
+   "restart_level": "OK: nil",
+   "sell_tower": "GUI_HIDDEN: Write blocked: Boss cutscene/hide-gui is active",
+   "send_next_wave": "GUI_HIDDEN: Write blocked: Boss cutscene/hide-gui is active",
+   "set_paused": "OK: nil",
+   "set_rally_point": "GUI_HIDDEN: Write blocked: Boss cutscene/hide-gui is active",
+   "upgrade_tower": "GUI_HIDDEN: Write blocked: Boss cutscene/hide-gui is active"
+  },
+  "map": {
+   "build_tower": "NOT_IN_BATTLE: Write blocked: game screen is not active",
+   "buy_tower_attack": "NOT_IN_BATTLE: Write blocked: game screen is not active",
+   "buy_tower_power": "NOT_IN_BATTLE: Write blocked: game screen is not active",
+   "buy_tower_soldier": "NOT_IN_BATTLE: Write blocked: game screen is not active",
+   "cast_ability": "NOT_IN_BATTLE: Write blocked: game screen is not active",
+   "click_entity": "NOT_IN_BATTLE: Write blocked: game screen is not active",
+   "dismiss_notification": "NOT_IN_BATTLE: Write blocked: game screen is not active",
+   "move_hero": "NOT_IN_BATTLE: Write blocked: game screen is not active",
+   "point_tower": "NOT_IN_BATTLE: Write blocked: game screen is not active",
+   "restart_level": "NOT_IN_BATTLE: Write blocked: game screen is not active",
+   "sell_tower": "NOT_IN_BATTLE: Write blocked: game screen is not active",
+   "send_next_wave": "NOT_IN_BATTLE: Write blocked: game screen is not active",
+   "set_paused": "NOT_IN_BATTLE: Write blocked: game screen is not active",
+   "set_rally_point": "NOT_IN_BATTLE: Write blocked: game screen is not active",
+   "upgrade_tower": "NOT_IN_BATTLE: Write blocked: game screen is not active"
+  },
+  "outcome": {
+   "build_tower": "NOT_IN_BATTLE: Write blocked: no active battle running (game_outcome is set)",
+   "buy_tower_attack": "NOT_IN_BATTLE: Write blocked: no active battle running (game_outcome is set)",
+   "buy_tower_power": "NOT_IN_BATTLE: Write blocked: no active battle running (game_outcome is set)",
+   "buy_tower_soldier": "NOT_IN_BATTLE: Write blocked: no active battle running (game_outcome is set)",
+   "cast_ability": "NOT_IN_BATTLE: Write blocked: no active battle running (game_outcome is set)",
+   "click_entity": "NOT_IN_BATTLE: Write blocked: no active battle running (game_outcome is set)",
+   "dismiss_notification": "NOT_IN_BATTLE: Write blocked: no active battle running (game_outcome is set)",
+   "move_hero": "NOT_IN_BATTLE: Write blocked: no active battle running (game_outcome is set)",
+   "point_tower": "NOT_IN_BATTLE: Write blocked: no active battle running (game_outcome is set)",
+   "restart_level": "OK: nil",
+   "sell_tower": "NOT_IN_BATTLE: Write blocked: no active battle running (game_outcome is set)",
+   "send_next_wave": "NOT_IN_BATTLE: Write blocked: no active battle running (game_outcome is set)",
+   "set_paused": "NOT_IN_BATTLE: Write blocked: no active battle running (game_outcome is set)",
+   "set_rally_point": "NOT_IN_BATTLE: Write blocked: no active battle running (game_outcome is set)",
+   "upgrade_tower": "NOT_IN_BATTLE: Write blocked: no active battle running (game_outcome is set)"
+  },
+  "pause menu": {
+   "build_tower": "PAUSE_MENU_OPEN: Write blocked: native ESC pause menu is open",
+   "buy_tower_attack": "PAUSE_MENU_OPEN: Write blocked: native ESC pause menu is open",
+   "buy_tower_power": "PAUSE_MENU_OPEN: Write blocked: native ESC pause menu is open",
+   "buy_tower_soldier": "PAUSE_MENU_OPEN: Write blocked: native ESC pause menu is open",
+   "cast_ability": "PAUSE_MENU_OPEN: Write blocked: native ESC pause menu is open",
+   "click_entity": "PAUSE_MENU_OPEN: Write blocked: native ESC pause menu is open",
+   "dismiss_notification": "PAUSE_MENU_OPEN: Write blocked: native ESC pause menu is open",
+   "move_hero": "PAUSE_MENU_OPEN: Write blocked: native ESC pause menu is open",
+   "point_tower": "PAUSE_MENU_OPEN: Write blocked: native ESC pause menu is open",
+   "restart_level": "OK: nil",
+   "sell_tower": "PAUSE_MENU_OPEN: Write blocked: native ESC pause menu is open",
+   "send_next_wave": "PAUSE_MENU_OPEN: Write blocked: native ESC pause menu is open",
+   "set_paused": "OK: nil",
+   "set_rally_point": "PAUSE_MENU_OPEN: Write blocked: native ESC pause menu is open",
+   "upgrade_tower": "PAUSE_MENU_OPEN: Write blocked: native ESC pause menu is open"
+  },
+  "slot 1": {
+   "build_tower": "SLOT_1_PROTECTED: Write blocked: active_slot_idx == 1 (user main save is protected; switch to Slot 3)",
+   "buy_tower_attack": "SLOT_1_PROTECTED: Write blocked: active_slot_idx == 1 (user main save is protected; switch to Slot 3)",
+   "buy_tower_power": "SLOT_1_PROTECTED: Write blocked: active_slot_idx == 1 (user main save is protected; switch to Slot 3)",
+   "buy_tower_soldier": "SLOT_1_PROTECTED: Write blocked: active_slot_idx == 1 (user main save is protected; switch to Slot 3)",
+   "cast_ability": "SLOT_1_PROTECTED: Write blocked: active_slot_idx == 1 (user main save is protected; switch to Slot 3)",
+   "click_entity": "SLOT_1_PROTECTED: Write blocked: active_slot_idx == 1 (user main save is protected; switch to Slot 3)",
+   "dismiss_notification": "SLOT_1_PROTECTED: Write blocked: active_slot_idx == 1 (user main save is protected; switch to Slot 3)",
+   "move_hero": "SLOT_1_PROTECTED: Write blocked: active_slot_idx == 1 (user main save is protected; switch to Slot 3)",
+   "point_tower": "SLOT_1_PROTECTED: Write blocked: active_slot_idx == 1 (user main save is protected; switch to Slot 3)",
+   "restart_level": "SLOT_1_PROTECTED: Write blocked: active_slot_idx == 1 (user main save is protected; switch to Slot 3)",
+   "sell_tower": "SLOT_1_PROTECTED: Write blocked: active_slot_idx == 1 (user main save is protected; switch to Slot 3)",
+   "send_next_wave": "SLOT_1_PROTECTED: Write blocked: active_slot_idx == 1 (user main save is protected; switch to Slot 3)",
+   "set_paused": "SLOT_1_PROTECTED: Write blocked: active_slot_idx == 1 (user main save is protected; switch to Slot 3)",
+   "set_rally_point": "SLOT_1_PROTECTED: Write blocked: active_slot_idx == 1 (user main save is protected; switch to Slot 3)",
+   "upgrade_tower": "SLOT_1_PROTECTED: Write blocked: active_slot_idx == 1 (user main save is protected; switch to Slot 3)"
+  },
+  "slot 2": {
+   "build_tower": "SLOT_3_REQUIRED: Write blocked: only disposable Slot 3 permits gameplay writes",
+   "buy_tower_attack": "SLOT_3_REQUIRED: Write blocked: only disposable Slot 3 permits gameplay writes",
+   "buy_tower_power": "SLOT_3_REQUIRED: Write blocked: only disposable Slot 3 permits gameplay writes",
+   "buy_tower_soldier": "SLOT_3_REQUIRED: Write blocked: only disposable Slot 3 permits gameplay writes",
+   "cast_ability": "SLOT_3_REQUIRED: Write blocked: only disposable Slot 3 permits gameplay writes",
+   "click_entity": "SLOT_3_REQUIRED: Write blocked: only disposable Slot 3 permits gameplay writes",
+   "dismiss_notification": "SLOT_3_REQUIRED: Write blocked: only disposable Slot 3 permits gameplay writes",
+   "move_hero": "SLOT_3_REQUIRED: Write blocked: only disposable Slot 3 permits gameplay writes",
+   "point_tower": "SLOT_3_REQUIRED: Write blocked: only disposable Slot 3 permits gameplay writes",
+   "restart_level": "SLOT_3_REQUIRED: Write blocked: only disposable Slot 3 permits gameplay writes",
+   "sell_tower": "SLOT_3_REQUIRED: Write blocked: only disposable Slot 3 permits gameplay writes",
+   "send_next_wave": "SLOT_3_REQUIRED: Write blocked: only disposable Slot 3 permits gameplay writes",
+   "set_paused": "SLOT_3_REQUIRED: Write blocked: only disposable Slot 3 permits gameplay writes",
+   "set_rally_point": "SLOT_3_REQUIRED: Write blocked: only disposable Slot 3 permits gameplay writes",
+   "upgrade_tower": "SLOT_3_REQUIRED: Write blocked: only disposable Slot 3 permits gameplay writes"
+  },
+  "slot 3": {
+   "build_tower": "SLOT_3_REQUIRED: Write blocked: only disposable Slot 3 permits gameplay writes",
+   "buy_tower_attack": "SLOT_3_REQUIRED: Write blocked: only disposable Slot 3 permits gameplay writes",
+   "buy_tower_power": "SLOT_3_REQUIRED: Write blocked: only disposable Slot 3 permits gameplay writes",
+   "buy_tower_soldier": "SLOT_3_REQUIRED: Write blocked: only disposable Slot 3 permits gameplay writes",
+   "cast_ability": "SLOT_3_REQUIRED: Write blocked: only disposable Slot 3 permits gameplay writes",
+   "click_entity": "SLOT_3_REQUIRED: Write blocked: only disposable Slot 3 permits gameplay writes",
+   "dismiss_notification": "SLOT_3_REQUIRED: Write blocked: only disposable Slot 3 permits gameplay writes",
+   "move_hero": "SLOT_3_REQUIRED: Write blocked: only disposable Slot 3 permits gameplay writes",
+   "point_tower": "SLOT_3_REQUIRED: Write blocked: only disposable Slot 3 permits gameplay writes",
+   "restart_level": "SLOT_3_REQUIRED: Write blocked: only disposable Slot 3 permits gameplay writes",
+   "sell_tower": "SLOT_3_REQUIRED: Write blocked: only disposable Slot 3 permits gameplay writes",
+   "send_next_wave": "SLOT_3_REQUIRED: Write blocked: only disposable Slot 3 permits gameplay writes",
+   "set_paused": "SLOT_3_REQUIRED: Write blocked: only disposable Slot 3 permits gameplay writes",
+   "set_rally_point": "SLOT_3_REQUIRED: Write blocked: only disposable Slot 3 permits gameplay writes",
+   "upgrade_tower": "SLOT_3_REQUIRED: Write blocked: only disposable Slot 3 permits gameplay writes"
+  },
+  "slot nil": {
+   "build_tower": "NO_ACTIVE_SLOT: Write blocked: active_slot_idx is nil (select disposable Slot 3 first)",
+   "buy_tower_attack": "NO_ACTIVE_SLOT: Write blocked: active_slot_idx is nil (select disposable Slot 3 first)",
+   "buy_tower_power": "NO_ACTIVE_SLOT: Write blocked: active_slot_idx is nil (select disposable Slot 3 first)",
+   "buy_tower_soldier": "NO_ACTIVE_SLOT: Write blocked: active_slot_idx is nil (select disposable Slot 3 first)",
+   "cast_ability": "NO_ACTIVE_SLOT: Write blocked: active_slot_idx is nil (select disposable Slot 3 first)",
+   "click_entity": "NO_ACTIVE_SLOT: Write blocked: active_slot_idx is nil (select disposable Slot 3 first)",
+   "dismiss_notification": "NO_ACTIVE_SLOT: Write blocked: active_slot_idx is nil (select disposable Slot 3 first)",
+   "move_hero": "NO_ACTIVE_SLOT: Write blocked: active_slot_idx is nil (select disposable Slot 3 first)",
+   "point_tower": "NO_ACTIVE_SLOT: Write blocked: active_slot_idx is nil (select disposable Slot 3 first)",
+   "restart_level": "NO_ACTIVE_SLOT: Write blocked: active_slot_idx is nil (select disposable Slot 3 first)",
+   "sell_tower": "NO_ACTIVE_SLOT: Write blocked: active_slot_idx is nil (select disposable Slot 3 first)",
+   "send_next_wave": "NO_ACTIVE_SLOT: Write blocked: active_slot_idx is nil (select disposable Slot 3 first)",
+   "set_paused": "NO_ACTIVE_SLOT: Write blocked: active_slot_idx is nil (select disposable Slot 3 first)",
+   "set_rally_point": "NO_ACTIVE_SLOT: Write blocked: active_slot_idx is nil (select disposable Slot 3 first)",
+   "upgrade_tower": "NO_ACTIVE_SLOT: Write blocked: active_slot_idx is nil (select disposable Slot 3 first)"
+  }
+ },
+ "wire": [
+  {
+   "reply": {
+    "error": {
+     "code": "MALFORMED_JSON",
+     "message": "./lib/json.lua:187: expected string for key at line 1 col 2"
+    },
+    "ok": false
+   },
+   "sent": "{bad"
+  },
+  {
+   "reply": {
+    "error": {
+     "code": "INVALID_REQUEST",
+     "message": "Request must be an object with string field 'cmd'"
+    },
+    "ok": false
+   },
+   "sent": "[]"
+  },
+  {
+   "reply": {
+    "error": {
+     "code": "INVALID_REQUEST",
+     "message": "Request must be an object with string field 'cmd'"
+    },
+    "id": 7,
+    "ok": false
+   },
+   "sent": "{\"id\":7}"
+  },
+  {
+   "reply": {
+    "error": {
+     "code": "UNKNOWN_COMMAND",
+     "message": "Unsupported command: nope"
+    },
+    "id": 8,
+    "ok": false
+   },
+   "sent": "{\"id\":8,\"cmd\":\"nope\"}"
+  },
+  {
+   "reply": {
+    "error": {
+     "code": "LINE_TOO_LONG",
+     "message": "Request exceeds max NDJSON line length"
+    },
+    "ok": false
+   },
+   "sent": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  }
+ ]
+}

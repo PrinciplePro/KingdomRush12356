@@ -1,0 +1,1818 @@
+{
+  "analysis": {
+    "key": {
+      "game_id": "kr1",
+      "level_idx": 4,
+      "level_mode": 1,
+      "level_difficulty": 3
+    },
+    "started_at": "20261227T060313Z",
+    "outcome": "victory",
+    "stars": 3,
+    "lives_left": 18,
+    "total_lives_lost": 2,
+    "total_leak_events": 2,
+    "leak_events": [
+      {
+        "wave": 2,
+        "tick": 4811,
+        "path_index": 2,
+        "template_name": "enemy_fat_orc",
+        "lives_cost": 1,
+        "armor": 0.3,
+        "magic_armor": 0.0,
+        "flying": false,
+        "idle_gold": 0,
+        "ready_abilities": [
+          "power_1"
+        ],
+        "towers_at_leak": [
+          {
+            "slot": "T04",
+            "template": "tower_engineer_1",
+            "level": 1
+          },
+          {
+            "slot": "T09",
+            "template": "tower_barrack_1",
+            "level": 1
+          },
+          {
+            "slot": "T14",
+            "template": "tower_engineer_2",
+            "level": 2
+          },
+          {
+            "slot": "T15",
+            "template": "tower_barrack_1",
+            "level": 1
+          }
+        ]
+      },
+      {
+        "wave": 5,
+        "tick": 11054,
+        "path_index": 2,
+        "template_name": "enemy_goblin",
+        "lives_cost": 1,
+        "armor": 0.0,
+        "magic_armor": 0.0,
+        "flying": false,
+        "idle_gold": 50,
+        "ready_abilities": [
+          "power_1"
+        ],
+        "towers_at_leak": [
+          {
+            "slot": "T04",
+            "template": "tower_engineer_1",
+            "level": 1
+          },
+          {
+            "slot": "T05",
+            "template": "tower_archer_1",
+            "level": 1
+          },
+          {
+            "slot": "T09",
+            "template": "tower_barrack_2",
+            "level": 2
+          },
+          {
+            "slot": "T11",
+            "template": "tower_mage_1",
+            "level": 1
+          },
+          {
+            "slot": "T13",
+            "template": "tower_archer_1",
+            "level": 1
+          },
+          {
+            "slot": "T14",
+            "template": "tower_engineer_2",
+            "level": 2
+          },
+          {
+            "slot": "T15",
+            "template": "tower_barrack_1",
+            "level": 1
+          }
+        ]
+      }
+    ],
+    "leaks_by_wave": {
+      "2": 1,
+      "5": 1
+    },
+    "leaks_by_path": {
+      "2": 2
+    },
+    "leaks_by_enemy": {
+      "enemy_fat_orc": {
+        "count": 1,
+        "lives_lost": 1,
+        "armor": 0.3,
+        "magic_armor": 0.0,
+        "flying": false,
+        "waves": [
+          2
+        ]
+      },
+      "enemy_goblin": {
+        "count": 1,
+        "lives_lost": 1,
+        "armor": 0.0,
+        "magic_armor": 0.0,
+        "flying": false,
+        "waves": [
+          5
+        ]
+      }
+    },
+    "hero_deaths": [],
+    "tower_blocks": [],
+    "tower_destructions": [],
+    "resource_waste": {
+      "leaks_with_idle_gold_ge_100": 0,
+      "max_idle_gold_at_leak": 50,
+      "leaks_with_unused_abilities": 2
+    },
+    "root_causes": [
+      "UNUSED_ABILITIES_AT_LEAK"
+    ],
+    "observed_enemies": {
+      "enemy_goblin": {
+        "hp_max": 24,
+        "armor": 0.0,
+        "magic_armor": 0.0,
+        "flying": false,
+        "lives_cost": 1,
+        "first_seen_wave": 1
+      },
+      "enemy_fat_orc": {
+        "hp_max": 96,
+        "armor": 0.3,
+        "magic_armor": 0.0,
+        "flying": false,
+        "lives_cost": 1,
+        "first_seen_wave": 1
+      },
+      "enemy_shaman": {
+        "hp_max": 120,
+        "armor": 0.0,
+        "magic_armor": 0.85,
+        "flying": false,
+        "lives_cost": 1,
+        "first_seen_wave": 3
+      },
+      "enemy_bandit": {
+        "hp_max": 84,
+        "armor": 0.0,
+        "magic_armor": 0.0,
+        "flying": false,
+        "lives_cost": 1,
+        "first_seen_wave": 6
+      },
+      "enemy_wolf_small": {
+        "hp_max": 42,
+        "armor": 0.0,
+        "magic_armor": 0.0,
+        "flying": false,
+        "lives_cost": 1,
+        "first_seen_wave": 7
+      },
+      "enemy_ogre": {
+        "hp_max": 960,
+        "armor": 0.0,
+        "magic_armor": 0.0,
+        "flying": false,
+        "lives_cost": 3,
+        "first_seen_wave": 8
+      },
+      "enemy_brigand": {
+        "hp_max": 192,
+        "armor": 0.5,
+        "magic_armor": 0.0,
+        "flying": false,
+        "lives_cost": 1,
+        "first_seen_wave": 11
+      }
+    },
+    "observed_waves": {
+      "1": {
+        "paths": [
+          1,
+          2
+        ],
+        "enemies": {
+          "enemy_goblin": 20,
+          "enemy_fat_orc": 6
+        }
+      },
+      "2": {
+        "paths": [
+          1,
+          2
+        ],
+        "enemies": {
+          "enemy_fat_orc": 8,
+          "enemy_goblin": 20
+        }
+      },
+      "3": {
+        "paths": [
+          1,
+          2
+        ],
+        "enemies": {
+          "enemy_goblin": 20,
+          "enemy_fat_orc": 5,
+          "enemy_shaman": 2
+        }
+      },
+      "4": {
+        "paths": [
+          1,
+          2
+        ],
+        "enemies": {
+          "enemy_goblin": 50
+        }
+      },
+      "5": {
+        "paths": [
+          1,
+          2
+        ],
+        "enemies": {
+          "enemy_goblin": 20,
+          "enemy_fat_orc": 9,
+          "enemy_shaman": 2
+        }
+      },
+      "6": {
+        "paths": [
+          1,
+          2
+        ],
+        "enemies": {
+          "enemy_bandit": 9
+        }
+      },
+      "7": {
+        "paths": [
+          1,
+          2
+        ],
+        "enemies": {
+          "enemy_wolf_small": 14,
+          "enemy_bandit": 8
+        }
+      },
+      "8": {
+        "paths": [
+          1,
+          2
+        ],
+        "enemies": {
+          "enemy_fat_orc": 8,
+          "enemy_ogre": 2,
+          "enemy_shaman": 4
+        }
+      },
+      "9": {
+        "paths": [
+          1,
+          2
+        ],
+        "enemies": {
+          "enemy_bandit": 16,
+          "enemy_fat_orc": 14
+        }
+      },
+      "10": {
+        "paths": [
+          1,
+          2
+        ],
+        "enemies": {
+          "enemy_fat_orc": 7,
+          "enemy_bandit": 12,
+          "enemy_shaman": 6
+        }
+      },
+      "11": {
+        "paths": [
+          1,
+          2
+        ],
+        "enemies": {
+          "enemy_brigand": 8
+        }
+      },
+      "12": {
+        "paths": [
+          1,
+          2
+        ],
+        "enemies": {
+          "enemy_bandit": 9,
+          "enemy_brigand": 8,
+          "enemy_shaman": 6
+        }
+      },
+      "13": {
+        "paths": [
+          1,
+          2
+        ],
+        "enemies": {
+          "enemy_brigand": 14,
+          "enemy_bandit": 16,
+          "enemy_shaman": 4
+        }
+      }
+    }
+  },
+  "actions": [
+    {
+      "cmd": "dismiss_notification",
+      "params": {},
+      "ok": true,
+      "wave": 0,
+      "tick": 1,
+      "error_code": null
+    },
+    {
+      "cmd": "build_tower",
+      "params": {
+        "holder_id": "14",
+        "template": "tower_build_engineer"
+      },
+      "ok": true,
+      "wave": 0,
+      "tick": 1,
+      "error_code": null
+    },
+    {
+      "cmd": "build_tower",
+      "params": {
+        "holder_id": "04",
+        "template": "tower_build_engineer"
+      },
+      "ok": true,
+      "wave": 0,
+      "tick": 1,
+      "error_code": null
+    },
+    {
+      "cmd": "build_tower",
+      "params": {
+        "holder_id": "15",
+        "template": "tower_build_barrack"
+      },
+      "ok": true,
+      "wave": 0,
+      "tick": 1,
+      "error_code": null
+    },
+    {
+      "cmd": "build_tower",
+      "params": {
+        "holder_id": "09",
+        "template": "tower_build_barrack"
+      },
+      "ok": true,
+      "wave": 0,
+      "tick": 1,
+      "error_code": null
+    },
+    {
+      "cmd": "send_next_wave",
+      "params": {},
+      "ok": true,
+      "wave": 0,
+      "tick": 1,
+      "error_code": null
+    },
+    {
+      "cmd": "move_hero",
+      "params": {
+        "hero_id": 50,
+        "x": 572,
+        "y": 688
+      },
+      "ok": true,
+      "wave": 1,
+      "tick": 53,
+      "error_code": null
+    },
+    {
+      "cmd": "set_rally_point",
+      "params": {
+        "holder_id": "15",
+        "x": 533,
+        "y": 667
+      },
+      "ok": true,
+      "wave": 1,
+      "tick": 113,
+      "error_code": null
+    },
+    {
+      "cmd": "set_rally_point",
+      "params": {
+        "holder_id": "09",
+        "x": 822,
+        "y": 488
+      },
+      "ok": true,
+      "wave": 1,
+      "tick": 113,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 482,
+        "y": 199
+      },
+      "ok": true,
+      "wave": 1,
+      "tick": 113,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 514,
+        "y": 191
+      },
+      "ok": true,
+      "wave": 1,
+      "tick": 1003,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 839,
+        "y": 462
+      },
+      "ok": true,
+      "wave": 1,
+      "tick": 1970,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 411,
+        "y": 648
+      },
+      "ok": true,
+      "wave": 2,
+      "tick": 2870,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 625,
+        "y": 649
+      },
+      "ok": true,
+      "wave": 2,
+      "tick": 4071,
+      "error_code": null
+    },
+    {
+      "cmd": "upgrade_tower",
+      "params": {
+        "holder_id": "14",
+        "template": "tower_engineer_2"
+      },
+      "ok": true,
+      "wave": 2,
+      "tick": 4705,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 590,
+        "y": 755
+      },
+      "ok": true,
+      "wave": 2,
+      "tick": 4705,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 834,
+        "y": 471
+      },
+      "ok": true,
+      "wave": 2,
+      "tick": 5415,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 585,
+        "y": 725
+      },
+      "ok": true,
+      "wave": 3,
+      "tick": 6060,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_1",
+        "x": 577,
+        "y": 735
+      },
+      "ok": true,
+      "wave": 3,
+      "tick": 6219,
+      "error_code": null
+    },
+    {
+      "cmd": "build_tower",
+      "params": {
+        "holder_id": "11",
+        "template": "tower_build_mage"
+      },
+      "ok": true,
+      "wave": 3,
+      "tick": 6225,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 431,
+        "y": 187
+      },
+      "ok": true,
+      "wave": 3,
+      "tick": 6926,
+      "error_code": null
+    },
+    {
+      "cmd": "build_tower",
+      "params": {
+        "holder_id": "13",
+        "template": "tower_build_archer"
+      },
+      "ok": true,
+      "wave": 3,
+      "tick": 7427,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 829,
+        "y": 480
+      },
+      "ok": true,
+      "wave": 4,
+      "tick": 8329,
+      "error_code": null
+    },
+    {
+      "cmd": "build_tower",
+      "params": {
+        "holder_id": "05",
+        "template": "tower_build_archer"
+      },
+      "ok": true,
+      "wave": 4,
+      "tick": 9099,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 473,
+        "y": 163
+      },
+      "ok": true,
+      "wave": 4,
+      "tick": 9099,
+      "error_code": null
+    },
+    {
+      "cmd": "move_hero",
+      "params": {
+        "hero_id": 50,
+        "x": 595,
+        "y": 745
+      },
+      "ok": true,
+      "wave": 4,
+      "tick": 9362,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 796,
+        "y": 519
+      },
+      "ok": true,
+      "wave": 4,
+      "tick": 9722,
+      "error_code": null
+    },
+    {
+      "cmd": "move_hero",
+      "params": {
+        "hero_id": 50,
+        "x": 572,
+        "y": 688
+      },
+      "ok": true,
+      "wave": 4,
+      "tick": 9902,
+      "error_code": null
+    },
+    {
+      "cmd": "upgrade_tower",
+      "params": {
+        "holder_id": "09",
+        "template": "tower_barrack_2"
+      },
+      "ok": true,
+      "wave": 4,
+      "tick": 10380,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 781,
+        "y": 533
+      },
+      "ok": true,
+      "wave": 4,
+      "tick": 10380,
+      "error_code": null
+    },
+    {
+      "cmd": "move_hero",
+      "params": {
+        "hero_id": 50,
+        "x": 585,
+        "y": 745
+      },
+      "ok": true,
+      "wave": 4,
+      "tick": 10908,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 590,
+        "y": 760
+      },
+      "ok": true,
+      "wave": 5,
+      "tick": 10982,
+      "error_code": null
+    },
+    {
+      "cmd": "move_hero",
+      "params": {
+        "hero_id": 50,
+        "x": 572,
+        "y": 688
+      },
+      "ok": true,
+      "wave": 5,
+      "tick": 10982,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 607,
+        "y": 192
+      },
+      "ok": true,
+      "wave": 5,
+      "tick": 11954,
+      "error_code": null
+    },
+    {
+      "cmd": "build_tower",
+      "params": {
+        "holder_id": "12",
+        "template": "tower_build_mage"
+      },
+      "ok": true,
+      "wave": 5,
+      "tick": 12893,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 816,
+        "y": 496
+      },
+      "ok": true,
+      "wave": 5,
+      "tick": 12893,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 582,
+        "y": 710
+      },
+      "ok": true,
+      "wave": 5,
+      "tick": 13798,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_1",
+        "x": 805,
+        "y": 505
+      },
+      "ok": true,
+      "wave": 5,
+      "tick": 13798,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 455,
+        "y": 120
+      },
+      "ok": true,
+      "wave": 5,
+      "tick": 14518,
+      "error_code": null
+    },
+    {
+      "cmd": "send_next_wave",
+      "params": {},
+      "ok": true,
+      "wave": 5,
+      "tick": 14518,
+      "error_code": null
+    },
+    {
+      "cmd": "upgrade_tower",
+      "params": {
+        "holder_id": "15",
+        "template": "tower_barrack_2"
+      },
+      "ok": true,
+      "wave": 6,
+      "tick": 14590,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 459,
+        "y": 124
+      },
+      "ok": true,
+      "wave": 6,
+      "tick": 14873,
+      "error_code": null
+    },
+    {
+      "cmd": "send_next_wave",
+      "params": {},
+      "ok": true,
+      "wave": 6,
+      "tick": 14873,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 455,
+        "y": 104
+      },
+      "ok": true,
+      "wave": 7,
+      "tick": 14926,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 829,
+        "y": 480
+      },
+      "ok": true,
+      "wave": 7,
+      "tick": 15826,
+      "error_code": null
+    },
+    {
+      "cmd": "upgrade_tower",
+      "params": {
+        "holder_id": "05",
+        "template": "tower_archer_2"
+      },
+      "ok": true,
+      "wave": 7,
+      "tick": 16155,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_1",
+        "x": 580,
+        "y": 725
+      },
+      "ok": true,
+      "wave": 7,
+      "tick": 16362,
+      "error_code": null
+    },
+    {
+      "cmd": "move_hero",
+      "params": {
+        "hero_id": 50,
+        "x": 578,
+        "y": 720
+      },
+      "ok": true,
+      "wave": 7,
+      "tick": 16362,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 515,
+        "y": 665
+      },
+      "ok": true,
+      "wave": 7,
+      "tick": 16542,
+      "error_code": null
+    },
+    {
+      "cmd": "move_hero",
+      "params": {
+        "hero_id": 50,
+        "x": 572,
+        "y": 688
+      },
+      "ok": true,
+      "wave": 7,
+      "tick": 16542,
+      "error_code": null
+    },
+    {
+      "cmd": "move_hero",
+      "params": {
+        "hero_id": 50,
+        "x": 582,
+        "y": 745
+      },
+      "ok": true,
+      "wave": 7,
+      "tick": 16645,
+      "error_code": null
+    },
+    {
+      "cmd": "upgrade_tower",
+      "params": {
+        "holder_id": "11",
+        "template": "tower_mage_2"
+      },
+      "ok": true,
+      "wave": 7,
+      "tick": 17087,
+      "error_code": null
+    },
+    {
+      "cmd": "move_hero",
+      "params": {
+        "hero_id": 50,
+        "x": 572,
+        "y": 688
+      },
+      "ok": true,
+      "wave": 8,
+      "tick": 17269,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 455,
+        "y": 130
+      },
+      "ok": true,
+      "wave": 8,
+      "tick": 17269,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 355,
+        "y": 264
+      },
+      "ok": true,
+      "wave": 8,
+      "tick": 18100,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 220,
+        "y": 508
+      },
+      "ok": true,
+      "wave": 8,
+      "tick": 19502,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_1",
+        "x": 315,
+        "y": 625
+      },
+      "ok": true,
+      "wave": 8,
+      "tick": 19952,
+      "error_code": null
+    },
+    {
+      "cmd": "upgrade_tower",
+      "params": {
+        "holder_id": "13",
+        "tower_type": "tower_archer_2"
+      },
+      "ok": true,
+      "wave": 8,
+      "tick": 19974,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "id": "power_2",
+        "x": 822,
+        "y": 488
+      },
+      "ok": false,
+      "wave": 8,
+      "tick": 20126,
+      "error_code": "INVALID_ABILITY"
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 822,
+        "y": 488
+      },
+      "ok": true,
+      "wave": 8,
+      "tick": 20126,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 642,
+        "y": 637
+      },
+      "ok": true,
+      "wave": 9,
+      "tick": 20782,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 838,
+        "y": 464
+      },
+      "ok": true,
+      "wave": 9,
+      "tick": 21982,
+      "error_code": null
+    },
+    {
+      "cmd": "upgrade_tower",
+      "params": {
+        "holder_id": "09",
+        "tower_type": "tower_barrack_3"
+      },
+      "ok": true,
+      "wave": 9,
+      "tick": 22467,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_1",
+        "x": 829,
+        "y": 480
+      },
+      "ok": true,
+      "wave": 9,
+      "tick": 23669,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 368,
+        "y": 640
+      },
+      "ok": true,
+      "wave": 9,
+      "tick": 23669,
+      "error_code": null
+    },
+    {
+      "cmd": "upgrade_tower",
+      "params": {
+        "holder_id": "12",
+        "tower_type": "tower_mage_2"
+      },
+      "ok": true,
+      "wave": 9,
+      "tick": 23712,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 217,
+        "y": 498
+      },
+      "ok": true,
+      "wave": 10,
+      "tick": 26050,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 581,
+        "y": 725
+      },
+      "ok": true,
+      "wave": 10,
+      "tick": 27111,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_1",
+        "x": 576,
+        "y": 772
+      },
+      "ok": false,
+      "wave": 10,
+      "tick": 27306,
+      "error_code": "INVALID_TERRAIN"
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_1",
+        "x": 576,
+        "y": 755
+      },
+      "ok": true,
+      "wave": 10,
+      "tick": 27306,
+      "error_code": null
+    },
+    {
+      "cmd": "upgrade_tower",
+      "params": {
+        "holder_id": "15",
+        "tower_type": "tower_barrack_3"
+      },
+      "ok": true,
+      "wave": 10,
+      "tick": 27306,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 479,
+        "y": 655
+      },
+      "ok": true,
+      "wave": 11,
+      "tick": 27722,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 843,
+        "y": 452
+      },
+      "ok": true,
+      "wave": 11,
+      "tick": 29474,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_1",
+        "x": 447,
+        "y": 70
+      },
+      "ok": true,
+      "wave": 12,
+      "tick": 32034,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 798,
+        "y": 488
+      },
+      "ok": true,
+      "wave": 12,
+      "tick": 32034,
+      "error_code": null
+    },
+    {
+      "cmd": "upgrade_tower",
+      "params": {
+        "holder_id": "14",
+        "tower_type": "tower_engineer_3"
+      },
+      "ok": true,
+      "wave": 12,
+      "tick": 32130,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 843,
+        "y": 452
+      },
+      "ok": true,
+      "wave": 12,
+      "tick": 33632,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_1",
+        "x": 863,
+        "y": 353
+      },
+      "ok": true,
+      "wave": 13,
+      "tick": 35934,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 247,
+        "y": 568
+      },
+      "ok": true,
+      "wave": 13,
+      "tick": 35934,
+      "error_code": null
+    },
+    {
+      "cmd": "upgrade_tower",
+      "params": {
+        "holder_id": "12",
+        "tower_type": "tower_mage_3"
+      },
+      "ok": true,
+      "wave": 13,
+      "tick": 35943,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 848,
+        "y": 443
+      },
+      "ok": true,
+      "wave": 13,
+      "tick": 37445,
+      "error_code": null
+    },
+    {
+      "cmd": "upgrade_tower",
+      "params": {
+        "holder_id": "11",
+        "tower_type": "tower_mage_3"
+      },
+      "ok": true,
+      "wave": 13,
+      "tick": 37448,
+      "error_code": null
+    },
+    {
+      "cmd": "cast_ability",
+      "params": {
+        "ability_id": "power_2",
+        "x": 633,
+        "y": 642
+      },
+      "ok": true,
+      "wave": 13,
+      "tick": 39550,
+      "error_code": null
+    }
+  ],
+  "events": [
+    {
+      "tick": 1,
+      "wave": 0,
+      "type": "battle_start",
+      "seq": 1,
+      "data": {
+        "level_mode": 1,
+        "initial_lives": 20,
+        "initial_gold": 520,
+        "level_idx": 4,
+        "level_difficulty": 3
+      },
+      "tick_ts": 0.02
+    },
+    {
+      "tick": 10,
+      "wave": 1,
+      "type": "wave_start",
+      "seq": 2,
+      "data": {
+        "called_early": true,
+        "wave": 1,
+        "gold": 130
+      },
+      "tick_ts": 0.17
+    },
+    {
+      "tick": 53,
+      "wave": 1,
+      "type": "build_complete",
+      "seq": 3,
+      "data": {
+        "level": 1,
+        "tower_id": 55,
+        "type": "engineer",
+        "template_name": "tower_engineer_1",
+        "holder_id": "14"
+      },
+      "tick_ts": 0.88
+    },
+    {
+      "tick": 55,
+      "wave": 1,
+      "type": "build_complete",
+      "seq": 4,
+      "data": {
+        "level": 1,
+        "tower_id": 57,
+        "type": "engineer",
+        "template_name": "tower_engineer_1",
+        "holder_id": "04"
+      },
+      "tick_ts": 0.92
+    },
+    {
+      "tick": 57,
+      "wave": 1,
+      "type": "build_complete",
+      "seq": 5,
+      "data": {
+        "level": 1,
+        "tower_id": 59,
+        "type": "barrack",
+        "template_name": "tower_barrack_1",
+        "holder_id": "15"
+      },
+      "tick_ts": 0.95
+    },
+    {
+      "tick": 59,
+      "wave": 1,
+      "type": "build_complete",
+      "seq": 6,
+      "data": {
+        "level": 1,
+        "tower_id": 61,
+        "type": "barrack",
+        "template_name": "tower_barrack_1",
+        "holder_id": "09"
+      },
+      "tick_ts": 0.98
+    },
+    {
+      "tick": 1369,
+      "wave": 1,
+      "type": "next_wave_ready",
+      "seq": 7,
+      "data": {
+        "early_call_gold": 23,
+        "paths": [
+          1,
+          2
+        ],
+        "wave_number": 2
+      },
+      "tick_ts": 22.82
+    },
+    {
+      "tick": 2769,
+      "wave": 2,
+      "type": "wave_start",
+      "seq": 8,
+      "data": {
+        "gold": 190,
+        "wave": 2
+      },
+      "tick_ts": 46.15
+    },
+    {
+      "tick": 4647,
+      "wave": 2,
+      "type": "next_wave_ready",
+      "seq": 9,
+      "data": {
+        "early_call_gold": 23,
+        "paths": [
+          1,
+          2
+        ],
+        "wave_number": 3
+      },
+      "tick_ts": 77.45
+    },
+    {
+      "tick": 4811,
+      "wave": 2,
+      "type": "enemy_leaked",
+      "seq": 10,
+      "data": {
+        "lives_cost": 1,
+        "armor": 0.3,
+        "lives_before": 20,
+        "ready_abilities": [
+          "power_1"
+        ],
+        "magic_armor": 0,
+        "path_index": 2,
+        "idle_gold": 0,
+        "template_name": "enemy_fat_orc",
+        "flying": false,
+        "enemy_id": 222,
+        "lives_after": 19
+      },
+      "tick_ts": 80.18
+    },
+    {
+      "tick": 6048,
+      "wave": 3,
+      "type": "wave_start",
+      "seq": 11,
+      "data": {
+        "gold": 90,
+        "wave": 3
+      },
+      "tick_ts": 100.8
+    },
+    {
+      "tick": 6277,
+      "wave": 3,
+      "type": "build_complete",
+      "seq": 12,
+      "data": {
+        "level": 1,
+        "tower_id": 1337,
+        "type": "mage",
+        "template_name": "tower_mage_1",
+        "holder_id": "11"
+      },
+      "tick_ts": 104.62
+    },
+    {
+      "tick": 6926,
+      "wave": 3,
+      "type": "next_wave_ready",
+      "seq": 13,
+      "data": {
+        "early_call_gold": 20,
+        "paths": [
+          1,
+          2
+        ],
+        "wave_number": 4
+      },
+      "tick_ts": 115.43
+    },
+    {
+      "tick": 7479,
+      "wave": 3,
+      "type": "build_complete",
+      "seq": 14,
+      "data": {
+        "level": 1,
+        "tower_id": 1486,
+        "type": "archer",
+        "template_name": "tower_archer_1",
+        "holder_id": "13"
+      },
+      "tick_ts": 124.65
+    },
+    {
+      "tick": 8126,
+      "wave": 4,
+      "type": "wave_start",
+      "seq": 15,
+      "data": {
+        "gold": 40,
+        "wave": 4
+      },
+      "tick_ts": 135.43
+    },
+    {
+      "tick": 9151,
+      "wave": 4,
+      "type": "build_complete",
+      "seq": 16,
+      "data": {
+        "level": 1,
+        "tower_id": 1918,
+        "type": "archer",
+        "template_name": "tower_archer_1",
+        "holder_id": "05"
+      },
+      "tick_ts": 152.52
+    },
+    {
+      "tick": 9927,
+      "wave": 4,
+      "type": "next_wave_ready",
+      "seq": 17,
+      "data": {
+        "early_call_gold": 17,
+        "paths": [
+          1,
+          2
+        ],
+        "wave_number": 5
+      },
+      "tick_ts": 165.45
+    },
+    {
+      "tick": 10927,
+      "wave": 5,
+      "type": "wave_start",
+      "seq": 18,
+      "data": {
+        "gold": 44,
+        "wave": 5
+      },
+      "tick_ts": 182.12
+    },
+    {
+      "tick": 11054,
+      "wave": 5,
+      "type": "enemy_leaked",
+      "seq": 19,
+      "data": {
+        "lives_cost": 1,
+        "armor": 0,
+        "lives_before": 19,
+        "ready_abilities": [
+          "power_1"
+        ],
+        "magic_armor": 0,
+        "path_index": 2,
+        "idle_gold": 50,
+        "template_name": "enemy_goblin",
+        "flying": false,
+        "enemy_id": 2030,
+        "lives_after": 18
+      },
+      "tick_ts": 184.23
+    },
+    {
+      "tick": 12449,
+      "wave": 5,
+      "type": "next_wave_ready",
+      "seq": 20,
+      "data": {
+        "early_call_gold": 47,
+        "paths": [
+          1,
+          2
+        ],
+        "wave_number": 6
+      },
+      "tick_ts": 207.48
+    },
+    {
+      "tick": 12944,
+      "wave": 5,
+      "type": "build_complete",
+      "seq": 21,
+      "data": {
+        "level": 1,
+        "tower_id": 3313,
+        "type": "mage",
+        "template_name": "tower_mage_1",
+        "holder_id": "12"
+      },
+      "tick_ts": 215.73
+    },
+    {
+      "tick": 14519,
+      "wave": 6,
+      "type": "wave_start",
+      "seq": 22,
+      "data": {
+        "called_early": true,
+        "wave": 6,
+        "gold": 154
+      },
+      "tick_ts": 241.98
+    },
+    {
+      "tick": 14873,
+      "wave": 6,
+      "type": "next_wave_ready",
+      "seq": 23,
+      "data": {
+        "early_call_gold": 20,
+        "paths": [
+          1,
+          2
+        ],
+        "wave_number": 7
+      },
+      "tick_ts": 247.88
+    },
+    {
+      "tick": 14874,
+      "wave": 7,
+      "type": "wave_start",
+      "seq": 24,
+      "data": {
+        "called_early": true,
+        "wave": 7,
+        "gold": 64
+      },
+      "tick_ts": 247.9
+    },
+    {
+      "tick": 16155,
+      "wave": 7,
+      "type": "next_wave_ready",
+      "seq": 25,
+      "data": {
+        "early_call_gold": 17,
+        "paths": [
+          1,
+          2
+        ],
+        "wave_number": 8
+      },
+      "tick_ts": 269.25
+    },
+    {
+      "tick": 17155,
+      "wave": 8,
+      "type": "wave_start",
+      "seq": 26,
+      "data": {
+        "gold": 12,
+        "wave": 8
+      },
+      "tick_ts": 285.92
+    },
+    {
+      "tick": 18602,
+      "wave": 8,
+      "type": "next_wave_ready",
+      "seq": 27,
+      "data": {
+        "early_call_gold": 33,
+        "paths": [
+          1,
+          2
+        ],
+        "wave_number": 9
+      },
+      "tick_ts": 310.03
+    },
+    {
+      "tick": 20602,
+      "wave": 9,
+      "type": "wave_start",
+      "seq": 28,
+      "data": {
+        "gold": 52,
+        "wave": 9
+      },
+      "tick_ts": 343.37
+    },
+    {
+      "tick": 22185,
+      "wave": 9,
+      "type": "next_wave_ready",
+      "seq": 29,
+      "data": {
+        "early_call_gold": 40,
+        "paths": [
+          1,
+          2
+        ],
+        "wave_number": 10
+      },
+      "tick_ts": 369.75
+    },
+    {
+      "tick": 24585,
+      "wave": 10,
+      "type": "wave_start",
+      "seq": 30,
+      "data": {
+        "gold": 56,
+        "wave": 10
+      },
+      "tick_ts": 409.75
+    },
+    {
+      "tick": 26050,
+      "wave": 10,
+      "type": "next_wave_ready",
+      "seq": 31,
+      "data": {
+        "early_call_gold": 27,
+        "paths": [
+          1,
+          2
+        ],
+        "wave_number": 11
+      },
+      "tick_ts": 434.17
+    },
+    {
+      "tick": 27651,
+      "wave": 11,
+      "type": "wave_start",
+      "seq": 32,
+      "data": {
+        "gold": 64,
+        "wave": 11
+      },
+      "tick_ts": 460.85
+    },
+    {
+      "tick": 27974,
+      "wave": 11,
+      "type": "next_wave_ready",
+      "seq": 33,
+      "data": {
+        "early_call_gold": 40,
+        "paths": [
+          1,
+          2
+        ],
+        "wave_number": 12
+      },
+      "tick_ts": 466.23
+    },
+    {
+      "tick": 30374,
+      "wave": 12,
+      "type": "wave_start",
+      "seq": 34,
+      "data": {
+        "gold": 214,
+        "wave": 12
+      },
+      "tick_ts": 506.23
+    },
+    {
+      "tick": 32034,
+      "wave": 12,
+      "type": "next_wave_ready",
+      "seq": 35,
+      "data": {
+        "early_call_gold": 40,
+        "paths": [
+          1,
+          2
+        ],
+        "wave_number": 13
+      },
+      "tick_ts": 533.9
+    },
+    {
+      "tick": 34434,
+      "wave": 13,
+      "type": "wave_start",
+      "seq": 36,
+      "data": {
+        "gold": 232,
+        "wave": 13
+      },
+      "tick_ts": 573.9
+    },
+    {
+      "tick": 39683,
+      "wave": 13,
+      "type": "game_outcome",
+      "seq": 37,
+      "data": {
+        "result": "victory",
+        "lives": 18,
+        "outcome": {
+          "level_mode": 1,
+          "level_difficulty": 3,
+          "stars": 3,
+          "victory": true,
+          "level_idx": 4,
+          "lives_left": 18
+        },
+        "gold": 130
+      },
+      "tick_ts": 661.38
+    }
+  ]
+}

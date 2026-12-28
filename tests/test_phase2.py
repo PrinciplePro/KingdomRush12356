@@ -5,12 +5,9 @@
 
 from __future__ import annotations
 
-import ctypes
-import json
 import sys
 import tempfile
 import unittest
-import zipfile
 from pathlib import Path
 
 from PIL import Image
@@ -24,11 +21,8 @@ from tactics.blackbox import BlackboxRecorder
 from tactics.notes import load_note, note_path_for, update_note_from_analysis
 from tactics.topology import analyze_tower_topology, compute_enemy_clusters
 from tactics.visualizer import render_tactical_map
-
-KRO_DIR = Path(r"D:\SteamLibrary\steamapps\common\Kingdom Rush Origins")
-KRO_LUA_DLL = KRO_DIR / "lua51.dll"
-KRO_EXE = KRO_DIR / "Kingdom Rush Origins.exe"
-LUA_ADAPTER = REPO_ROOT / "adapters" / "kr3" / "kr_ai_bridge.lua"
+from tests.support.luajit import run_luajit
+from tests.support.paths import KR3_ADAPTER, KR3_EXE, KR3_LUA_DLL
 
 
 def make_realistic_kr3_state() -> dict:
@@ -134,34 +128,11 @@ def make_realistic_kr3_state() -> dict:
     }
 
 
-@unittest.skipUnless(KRO_LUA_DLL.exists() and KRO_EXE.exists(), "KRO LuaJIT DLL not available")
+@unittest.skipUnless(KR3_LUA_DLL.exists() and KR3_EXE.exists(), "KRO LuaJIT DLL not available")
 class TestLuaJIT204Phase2EventsAndAutoPause(unittest.TestCase):
     def test_event_log_signals_boss_leak_and_all_7_auto_pause_triggers(self) -> None:
-        lua = ctypes.CDLL(str(KRO_LUA_DLL))
-        lua.luaL_newstate.restype = ctypes.c_void_p
-        lua.luaL_openlibs.argtypes = [ctypes.c_void_p]
-        lua.luaL_loadbuffer.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p]
-        lua.luaL_loadbuffer.restype = ctypes.c_int
-        lua.lua_pcall.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int]
-        lua.lua_pcall.restype = ctypes.c_int
-        lua.lua_tolstring.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_size_t)]
-        lua.lua_tolstring.restype = ctypes.c_char_p
-        lua.lua_setfield.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_char_p]
-        lua.lua_close.argtypes = [ctypes.c_void_p]
-
-        LUA_GLOBALSINDEX = -10002
-        L = lua.luaL_newstate()
-        self.assertIsNotNone(L)
-        try:
-            lua.luaL_openlibs(L)
-            with zipfile.ZipFile(KRO_EXE, "r") as zf:
-                json_bc = zf.read("lib/json.lua")
-            self.assertEqual(lua.luaL_loadbuffer(L, json_bc, len(json_bc), b"@lib/json.lua"), 0)
-            self.assertEqual(lua.lua_pcall(L, 0, 1, 0), 0)
-            lua.lua_setfield(L, LUA_GLOBALSINDEX, b"_REAL_JSON")
-
-            adapter_path_lua = str(LUA_ADAPTER).replace("\\", "/")
-            harness = f"""
+        adapter_path_lua = str(KR3_ADAPTER).replace("\\", "/")
+        harness = f"""
 package.loaded["json"] = _REAL_JSON
 
 local mock_server = {{
@@ -355,20 +326,7 @@ assert(#ev_post.data.events == 0 and ev_post.data.last_seq == 0, "event_log must
 
 return "PHASE2_LUAJIT_ALL_PASS"
 """
-            code_bytes = harness.encode("utf-8")
-            rc = lua.luaL_loadbuffer(L, code_bytes, len(code_bytes), b"@test_phase2_harness")
-            if rc != 0:
-                sz = ctypes.c_size_t()
-                err = lua.lua_tolstring(L, -1, ctypes.byref(sz)).decode("utf-8", "replace")
-                self.fail(f"LuaJIT load error: {err}")
-            rc = lua.lua_pcall(L, 0, 1, 0)
-            sz = ctypes.c_size_t()
-            out = lua.lua_tolstring(L, -1, ctypes.byref(sz)).decode("utf-8", "replace")
-            if rc != 0:
-                self.fail(f"LuaJIT runtime test failed: {out}")
-            self.assertEqual(out, "PHASE2_LUAJIT_ALL_PASS")
-        finally:
-            lua.lua_close(L)
+        self.assertEqual(run_luajit(KR3_LUA_DLL, KR3_EXE, harness), "PHASE2_LUAJIT_ALL_PASS")
 
 
 class TestPhase2TacticsModules(unittest.TestCase):

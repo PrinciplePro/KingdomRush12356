@@ -15,82 +15,34 @@ Covers:
 
 from __future__ import annotations
 
-import ctypes
 import json
 import subprocess
 import sys
 import tempfile
 import unittest
-import zipfile
 from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-COMMON_DIR = REPO_ROOT / "adapters" / "love2d_common"
 
-KR1_DIR = Path(r"D:\SteamLibrary\steamapps\common\Kingdom Rush")
-KR1_LUA_DLL = KR1_DIR / "lua51.dll"
-KR1_EXE = KR1_DIR / "Kingdom Rush.exe"
-KR1_ADAPTER = REPO_ROOT / "adapters" / "kr1" / "kr_ai_bridge.lua"
-KR1_LAUNCH_CMD = REPO_ROOT / "scripts" / "launch_kr1.cmd"
-
-KR2_DIR = Path(r"D:\SteamLibrary\steamapps\common\Kingdom Rush Frontiers")
-KR2_LUA_DLL = KR2_DIR / "lua51.dll"
-KR2_EXE = KR2_DIR / "Kingdom Rush Frontiers.exe"
-KR2_ADAPTER = REPO_ROOT / "adapters" / "kr2" / "kr_ai_bridge.lua"
-KR2_LAUNCH_CMD = REPO_ROOT / "scripts" / "launch_kr2.cmd"
 
 from tactics.advisor import summarize_state
 from tactics.blackbox import BlackboxRecorder
 from tactics.notes import load_note, note_path_for, update_note_from_analysis
 from tactics.topology import analyze_tower_topology
 from tactics.visualizer import render_tactical_map
-
-
-def _run_luajit_script(dll_path: Path, exe_path: Path, lua_source: str) -> str:
-    """Execute a Lua script inside a game's real LuaJIT 2.0.4 VM with its real embedded lib/json.lua."""
-    lua = ctypes.CDLL(str(dll_path))
-    lua.luaL_newstate.restype = ctypes.c_void_p
-    lua.luaL_openlibs.argtypes = [ctypes.c_void_p]
-    lua.luaL_loadbuffer.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p]
-    lua.luaL_loadbuffer.restype = ctypes.c_int
-    lua.lua_pcall.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int]
-    lua.lua_pcall.restype = ctypes.c_int
-    lua.lua_tolstring.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_size_t)]
-    lua.lua_tolstring.restype = ctypes.c_char_p
-    lua.lua_setfield.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_char_p]
-    lua.lua_close.argtypes = [ctypes.c_void_p]
-
-    LUA_GLOBALSINDEX = -10002
-    L = lua.luaL_newstate()
-    if not L:
-        raise AssertionError("luaL_newstate() returned NULL")
-    try:
-        lua.luaL_openlibs(L)
-        with zipfile.ZipFile(exe_path, "r") as zf:
-            json_bc = zf.read("lib/json.lua")
-        if lua.luaL_loadbuffer(L, json_bc, len(json_bc), b"@lib/json.lua") != 0:
-            raise AssertionError(f"Failed to load embedded lib/json.lua from {exe_path}")
-        if lua.lua_pcall(L, 0, 1, 0) != 0:
-            raise AssertionError(f"Failed to init embedded lib/json.lua from {exe_path}")
-        lua.lua_setfield(L, LUA_GLOBALSINDEX, b"_REAL_JSON")
-
-        code = lua_source.encode("utf-8")
-        load_rc = lua.luaL_loadbuffer(L, code, len(code), b"=kr_test_harness")
-        if load_rc != 0:
-            n = ctypes.c_size_t()
-            err_msg = lua.lua_tolstring(L, -1, ctypes.byref(n)).decode("utf-8", errors="replace")
-            raise AssertionError(f"Lua compile error: {err_msg}")
-        run_rc = lua.lua_pcall(L, 0, 1, 0)
-        if run_rc != 0:
-            n = ctypes.c_size_t()
-            err_msg = lua.lua_tolstring(L, -1, ctypes.byref(n)).decode("utf-8", errors="replace")
-            raise AssertionError(f"Lua runtime error: {err_msg}")
-        n = ctypes.c_size_t()
-        raw = lua.lua_tolstring(L, -1, ctypes.byref(n))
-        return raw.decode("utf-8") if raw else ""
-    finally:
-        lua.lua_close(L)
+from tests.support.luajit import run_luajit
+from tests.support.paths import (
+    COMMON_DIR,
+    KR1_ADAPTER,
+    KR1_EXE,
+    KR1_LAUNCH_CMD,
+    KR1_LUA_DLL,
+    KR2_ADAPTER,
+    KR2_EXE,
+    KR2_LAUNCH_CMD,
+    KR2_LUA_DLL,
+)
 
 
 def _build_game_harness(
@@ -516,7 +468,7 @@ class TestKR1Adapter(unittest.TestCase):
         }"""
 
         # Test 1: LUA_PATH require mode
-        snap_raw = _run_luajit_script(
+        snap_raw = run_luajit(
             KR1_LUA_DLL,
             KR1_EXE,
             _build_game_harness(
@@ -532,7 +484,7 @@ class TestKR1Adapter(unittest.TestCase):
             ),
         )
         # Test 2: direct dofile() fallback (no love2d_common on package.path)
-        snap_raw_fallback = _run_luajit_script(
+        snap_raw_fallback = run_luajit(
             KR1_LUA_DLL,
             KR1_EXE,
             _build_game_harness(
@@ -634,7 +586,7 @@ class TestKR2Adapter(unittest.TestCase):
             tower = { holder_id = "2", type = "pirate_watchtower", level = 1, spent = 0, can_be_sold = false },
         }"""
 
-        snap_raw = _run_luajit_script(
+        snap_raw = run_luajit(
             KR2_LUA_DLL,
             KR2_EXE,
             _build_game_harness(
@@ -649,7 +601,7 @@ class TestKR2Adapter(unittest.TestCase):
                 blocked_holder_type="holder_blocked_underground",
             ),
         )
-        snap_raw_fallback = _run_luajit_script(
+        snap_raw_fallback = run_luajit(
             KR2_LUA_DLL,
             KR2_EXE,
             _build_game_harness(

@@ -58,34 +58,23 @@ ALLOWED_ACT_COMMANDS: frozenset[str] = frozenset(
     }
 )
 
-VALID_PAUSE_ON_EVENTS: frozenset[str] = frozenset(
-    {
-        "wave_start",
-        "new_enemy_type",
-        "leak_danger",
-        "hero_died",
-        "hero_ready",
-        "hero_level_up",
-        "life_lost",
-        "tower_blocked",
-        "tower_destroyed",
-        "next_wave_ready",
-        "path_activated",
-        "build_complete",
-    }
-)
-
-DEFAULT_PAUSE_ON_EVENTS: tuple[str, ...] = (
-    "wave_start",
-    "new_enemy_type",
-    "leak_danger",
-    "hero_died",
-    "hero_ready",
-    "life_lost",
-    "tower_blocked",
-    "tower_destroyed",
-    "path_activated",
-)
+# Every auto-pause event, and whether execute() listens to it by default.
+PAUSE_EVENTS: dict[str, bool] = {
+    "wave_start": True,
+    "new_enemy_type": True,
+    "leak_danger": True,
+    "hero_died": True,
+    "hero_ready": True,
+    "hero_level_up": False,
+    "life_lost": True,
+    "tower_blocked": True,
+    "tower_destroyed": True,
+    "next_wave_ready": False,
+    "path_activated": True,
+    "build_complete": False,
+}
+VALID_PAUSE_ON_EVENTS: frozenset[str] = frozenset(PAUSE_EVENTS)
+DEFAULT_PAUSE_ON_EVENTS: tuple[str, ...] = tuple(name for name, default in PAUSE_EVENTS.items() if default)
 
 MAX_ACT_BATCH = 20
 MAX_EXECUTE_SECONDS = 60.0
@@ -784,6 +773,106 @@ class TacticalSession:
     # ------------------------------------------------------------------
     # Tool 4: execute (auto-pause + unpause + bounded watchdog wait -> fresh observe digest)
     # ------------------------------------------------------------------
+    @staticmethod
+    def _check_execute_args(
+        max_sec: float,
+        triggers: list[str],
+        *,
+        gold_trigger: int | None,
+        hero_low_hp: float | None,
+        leak_thresholds: dict[str, float | None],
+    ) -> None:
+        if max_sec <= 0 or max_sec > MAX_EXECUTE_SECONDS:
+            raise BridgeCommandError(
+                "INVALID_PARAMS",
+                f"max_seconds must be in (0, {MAX_EXECUTE_SECONDS}], got {max_sec}",
+            )
+        unknown_triggers = [t for t in triggers if t not in VALID_PAUSE_ON_EVENTS]
+        if unknown_triggers:
+            raise BridgeCommandError(
+                "INVALID_PARAMS",
+                f"Unknown pause_on event(s): {unknown_triggers}. Allowed: {sorted(VALID_PAUSE_ON_EVENTS)}",
+            )
+        if gold_trigger is not None and gold_trigger < 0:
+            raise BridgeCommandError("INVALID_PARAMS", "gold_trigger must be >= 0")
+        if hero_low_hp is not None and not (0.0 <= hero_low_hp < 1.0):
+            raise BridgeCommandError("INVALID_PARAMS", "hero_low_hp must be in [0, 1)")
+        for name, value in leak_thresholds.items():
+            if value is not None and value < 0:
+                raise BridgeCommandError("INVALID_PARAMS", f"{name} must be >= 0")
+
+    def _arm_auto_pause(
+        self,
+        max_sec: float,
+        triggers: list[str],
+        *,
+        gold_trigger: int | None,
+        hero_low_hp: float | None,
+        leak_thresholds: dict[str, float | None],
+    ) -> dict[str, Any]:
+        """Configure the bridge and return the settings to record with the run."""
+        eta = leak_thresholds["leak_critical_eta"]
+        configured = self._call_bridge(
+            "configure_auto_pause",
+            enabled=True,
+            **{name: name in triggers for name in PAUSE_EVENTS},
+            leak_danger_nodes=leak_thresholds["leak_danger_nodes"],
+            leak_critical_nodes=leak_thresholds["leak_critical_nodes"],
+            leak_critical_eta=float(eta) if eta is not None else 0.0,
+            max_run_seconds=max_sec,
+            gold_threshold=float(gold_trigger) if gold_trigger is not None else 0.0,
+            hero_low_hp=float(hero_low_hp) if hero_low_hp is not None else 0.0,
+            clear_last=True,
+        )
+        effective = configured.get("auto_pause_config") or {}
+        config = {
+            "max_seconds": max_sec, "pause_on": triggers, "gold_trigger": gold_trigger,
+            "hero_low_hp": hero_low_hp, **leak_thresholds,
+        }
+        # Omitted node thresholds persist in Lua. Keep their effective values as well.
+        for name in leak_thresholds:
+            if name in effective and effective[name] != config[name]:
+                config.setdefault("effective", {})[name] = effective[name]
+        return config
+
+    def _stop_reason(self, st: dict[str, Any]) -> str | None:
+        """Why this frame ends the advance, most urgent first. None while the battle runs on."""
+        if (st.get("battle") or {}).get("game_outcome") is not None:
+            return "game_outcome"
+        for popup in ("pause_menu_open", "notification_open"):
+            if st.get(popup):
+                return popup
+        if not st.get("in_battle"):
+            return "left_battle"
+        if self._extract_battle_key(st) != self._battle_key:
+            return "battle_changed"
+        return None
+
+    def _wait_for_stop(self, deadline: float, *, started_gui_hidden: bool) -> tuple[dict[str, Any], str]:
+        """Poll until the battle stops. Always returns the frame that stopped it."""
+        while time.monotonic() < deadline:
+            time.sleep(self.poll_interval)
+            st = self._call_bridge("get_state", allow_wave_peek=False)
+            reason = self._stop_reason(st)
+            if reason is not None:
+                return st, reason
+            if self._recorder is not None:
+                self._recorder.record_poll(st)
+            if started_gui_hidden and not st.get("gui_hidden"):
+                self._require_slot3(st)
+                self._call_bridge("set_paused", True)
+                return self._call_bridge("get_state", allow_wave_peek=False), "cutscene_ended"
+            if st.get("paused") is True:
+                lap = st.get("last_auto_pause")
+                return st, str(lap.get("reason")) if isinstance(lap, dict) and lap.get("reason") else "paused"
+
+        st = self._call_bridge("get_state", allow_wave_peek=False)
+        self._require_slot3(st)
+        if st.get("in_battle") and self._extract_battle_key(st) == self._battle_key:
+            self._call_bridge("set_paused", True)
+            st = self._call_bridge("get_state", allow_wave_peek=False)
+        return st, "watchdog_timeout"
+
     @_keep_run_on_error
     def execute(
         self,
@@ -799,30 +888,17 @@ class TacticalSession:
         watchdog_override: float | None = None,
     ) -> tuple[dict[str, Any], Path | None]:
         max_sec = float(max_seconds)
-        if max_sec <= 0 or max_sec > MAX_EXECUTE_SECONDS:
-            raise BridgeCommandError(
-                "INVALID_PARAMS",
-                f"max_seconds must be in (0, {MAX_EXECUTE_SECONDS}], got {max_sec}",
-            )
-
         triggers = list(DEFAULT_PAUSE_ON_EVENTS) if pause_on is None else [str(x) for x in pause_on]
-        unknown_triggers = [t for t in triggers if t not in VALID_PAUSE_ON_EVENTS]
-        if unknown_triggers:
-            raise BridgeCommandError(
-                "INVALID_PARAMS",
-                f"Unknown pause_on event(s): {unknown_triggers}. Allowed: {sorted(VALID_PAUSE_ON_EVENTS)}",
-            )
-
-        if gold_trigger is not None and gold_trigger < 0:
-            raise BridgeCommandError("INVALID_PARAMS", "gold_trigger must be >= 0")
-        if hero_low_hp is not None and not (0.0 <= hero_low_hp < 1.0):
-            raise BridgeCommandError("INVALID_PARAMS", "hero_low_hp must be in [0, 1)")
-        if leak_danger_nodes is not None and leak_danger_nodes < 0:
-            raise BridgeCommandError("INVALID_PARAMS", "leak_danger_nodes must be >= 0")
-        if leak_critical_nodes is not None and leak_critical_nodes < 0:
-            raise BridgeCommandError("INVALID_PARAMS", "leak_critical_nodes must be >= 0")
-        if leak_critical_eta is not None and leak_critical_eta < 0:
-            raise BridgeCommandError("INVALID_PARAMS", "leak_critical_eta must be >= 0")
+        settings: dict[str, Any] = {
+            "gold_trigger": gold_trigger,
+            "hero_low_hp": hero_low_hp,
+            "leak_thresholds": {
+                "leak_danger_nodes": leak_danger_nodes,
+                "leak_critical_nodes": leak_critical_nodes,
+                "leak_critical_eta": leak_critical_eta,
+            },
+        }
+        self._check_execute_args(max_sec, triggers, **settings)
 
         # Pre-flight battle gate check
         st_pre = self._call_bridge("get_state", allow_wave_peek=False)
@@ -844,40 +920,7 @@ class TacticalSession:
             raise BridgeCommandError("NOTIFICATION_OPEN", "In-game notification/tutorial popup is open; dismiss it first")
 
         started_gui_hidden = bool(st_pre.get("gui_hidden"))
-        tset = set(triggers)
-        configured = self._call_bridge(
-            "configure_auto_pause",
-            enabled=True,
-            wave_start=("wave_start" in tset),
-            new_enemy_type=("new_enemy_type" in tset),
-            leak_danger=("leak_danger" in tset),
-            hero_died=("hero_died" in tset),
-            hero_ready=("hero_ready" in tset),
-            hero_level_up=("hero_level_up" in tset),
-            life_lost=("life_lost" in tset),
-            tower_blocked=("tower_blocked" in tset),
-            tower_destroyed=("tower_destroyed" in tset),
-            next_wave_ready=("next_wave_ready" in tset),
-            path_activated=("path_activated" in tset),
-            build_complete=("build_complete" in tset),
-            leak_danger_nodes=leak_danger_nodes,
-            leak_critical_nodes=leak_critical_nodes,
-            leak_critical_eta=float(leak_critical_eta) if leak_critical_eta is not None else 0.0,
-            max_run_seconds=max_sec,
-            gold_threshold=float(gold_trigger) if gold_trigger is not None else 0.0,
-            hero_low_hp=float(hero_low_hp) if hero_low_hp is not None else 0.0,
-            clear_last=True,
-        )
-        effective = configured.get("auto_pause_config") or {}
-        config = {
-            "max_seconds": max_sec, "pause_on": triggers, "gold_trigger": gold_trigger,
-            "hero_low_hp": hero_low_hp, "leak_danger_nodes": leak_danger_nodes,
-            "leak_critical_nodes": leak_critical_nodes, "leak_critical_eta": leak_critical_eta,
-        }
-        # Omitted node thresholds persist in Lua. Keep their effective values as well.
-        for name in ("leak_danger_nodes", "leak_critical_nodes", "leak_critical_eta"):
-            if name in effective and effective[name] != config[name]:
-                config.setdefault("effective", {})[name] = effective[name]
+        config = self._arm_auto_pause(max_sec, triggers, **settings)
         self._running_config = config
         self._call_bridge("set_paused", False)
 
@@ -888,49 +931,7 @@ class TacticalSession:
             else max(15.0, max_sec * 2.0 + 10.0)
         )
         start_wall = time.monotonic()
-        deadline = start_wall + watchdog_sec
-        stop_reason: str | None = None
-
-        while time.monotonic() < deadline:
-            time.sleep(self.poll_interval)
-            st = self._call_bridge("get_state", allow_wave_peek=False)
-            battle = st.get("battle") or {}
-
-            if battle.get("game_outcome") is not None:
-                stop_reason = "game_outcome"
-                break
-            if st.get("pause_menu_open"):
-                stop_reason = "pause_menu_open"
-                break
-            if st.get("notification_open"):
-                stop_reason = "notification_open"
-                break
-            if not st.get("in_battle"):
-                stop_reason = "left_battle"
-                break
-            if self._extract_battle_key(st) != self._battle_key:
-                stop_reason = "battle_changed"
-                break
-            if self._recorder is not None:
-                self._recorder.record_poll(st)
-            if started_gui_hidden and not st.get("gui_hidden"):
-                self._require_slot3(st)
-                self._call_bridge("set_paused", True)
-                st = self._call_bridge("get_state", allow_wave_peek=False)
-                stop_reason = "cutscene_ended"
-                break
-            if st.get("paused") is True:
-                lap = st.get("last_auto_pause")
-                stop_reason = str(lap.get("reason")) if isinstance(lap, dict) and lap.get("reason") else "paused"
-                break
-
-        if stop_reason is None:
-            st = self._call_bridge("get_state", allow_wave_peek=False)
-            self._require_slot3(st)
-            if st.get("in_battle") and self._extract_battle_key(st) == self._battle_key:
-                self._call_bridge("set_paused", True)
-                st = self._call_bridge("get_state", allow_wave_peek=False)
-            stop_reason = "watchdog_timeout"
+        st, stop_reason = self._wait_for_stop(start_wall + watchdog_sec, started_gui_hidden=started_gui_hidden)
 
         # Capture the actual stop frame before finalization, including the last execute().
         st_final, new_events, attribution = self._sync_state_and_events(

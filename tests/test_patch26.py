@@ -35,7 +35,6 @@ import json
 import sys
 import tempfile
 import unittest
-import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -55,73 +54,19 @@ from tactics.notes import (
     save_note,
     update_note_from_analysis,
 )
-from tests.test_batch1 import KR3_ADAPTER, KR3_EXE, KR3_LUA_DLL
-from tests.test_batch2 import _CallbackBridgeServer, _common_lua_preamble
-from tests.test_kr1_kr2 import (
+from tests.support.bridge import CallbackBridgeServer
+from tests.support.luajit import build_full_game_preloads, love_stub_preamble, run_luajit
+from tests.support.paths import (
     KR1_ADAPTER,
     KR1_EXE,
     KR1_LUA_DLL,
     KR2_ADAPTER,
     KR2_EXE,
     KR2_LUA_DLL,
+    KR3_ADAPTER,
+    KR3_EXE,
+    KR3_LUA_DLL,
 )
-from tests.test_patch25 import _run_luajit_with_real_modules
-
-
-def _build_full_game_preloads(gid: str, exe_path: Path) -> list[tuple[str, str]]:
-    """Collect real embedded Lua modules from a KR fused archive plus en & zh-Hans strings."""
-    roots = [f"{gid}-desktop/", f"{gid}/", "all-desktop/", "all/", "lib/", ""]
-    seen: dict[str, str] = {}
-    with zipfile.ZipFile(exe_path, "r") as zf:
-        for name in zf.namelist():
-            if not name.endswith(".lua") or name.startswith("_assets/"):
-                continue
-            for root in roots:
-                if root == "":
-                    if "/" not in name:
-                        rel = name[:-4]
-                        if rel not in seen:
-                            seen[rel] = name
-                    break
-                if name.startswith(root):
-                    rel = name[len(root) : -4].replace("/", ".")
-                    if rel not in seen:
-                        seen[rel] = name
-                    break
-        seen["strings_en"] = f"_assets/{gid}-desktop/strings/en.lua"
-        seen["strings_zh"] = f"_assets/{gid}-desktop/strings/zh-Hans.lua"
-    return list(seen.items())
-
-
-def _love_stub_preamble(adapter_dir: Path, gid: str) -> str:
-    return (
-        _common_lua_preamble(adapter_dir)
-        + f"""
-KR_GAME = {gid!r}
-KR_TARGET = "desktop"
-KR_PLATFORM = "win"
-local _noop_mt = {{ __index = function() return function() end end }}
-love = {{
-    filesystem = {{ isFile = function() return false end, exists = function() return false end, read = function() return nil end }},
-    graphics = setmetatable({{}}, _noop_mt),
-    timer = setmetatable({{ getTime = function() return 0 end }}, _noop_mt),
-    audio = setmetatable({{}}, _noop_mt),
-    image = setmetatable({{}}, _noop_mt),
-    window = setmetatable({{}}, _noop_mt),
-    system = setmetatable({{ getOS = function() return "Windows" end }}, _noop_mt),
-}}
-package.loaded["love"] = love
-package.loaded["love.graphics"] = love.graphics
-package.loaded["love.filesystem"] = love.filesystem
-package.loaded["love.timer"] = love.timer
-package.loaded["love.audio"] = love.audio
-package.loaded["love.image"] = love.image
-package.loaded["love.window"] = love.window
-package.loaded["love.system"] = love.system
-function _(s) return s end
-require("constants")
-"""
-    )
 
 
 class TestPatch26RealLuaJIT(unittest.TestCase):
@@ -131,8 +76,8 @@ class TestPatch26RealLuaJIT(unittest.TestCase):
         if not (KR1_LUA_DLL.is_file() and KR1_EXE.is_file()):
             self.skipTest("KR1 Steam binaries not found locally")
 
-        preloads = _build_full_game_preloads("kr1", KR1_EXE)
-        lua_script = _love_stub_preamble(KR1_ADAPTER.parent, "kr1") + """
+        preloads = build_full_game_preloads("kr1", KR1_EXE)
+        lua_script = love_stub_preamble(KR1_ADAPTER.parent, "kr1") + """
 local i18n = require("i18n")
 i18n.current_locale = "en"
 i18n.msgs = { en = require("strings_en") }
@@ -236,7 +181,7 @@ assert(#lu_evs2 == 1, "Signal callback must not stack across restart/game_init; 
 
 return _REAL_JSON.encode({ ok = true, kr1_state = st0 })
 """
-        res = json.loads(_run_luajit_with_real_modules(KR1_LUA_DLL, KR1_EXE, preloads, lua_script))
+        res = json.loads(run_luajit(KR1_LUA_DLL, KR1_EXE, lua_script, preloads))
         self.assertTrue(res["ok"])
 
         # Verify Python loadout card for KR1 stage_reset preserves lv=0 unlock_lv + mechanical params
@@ -261,8 +206,8 @@ return _REAL_JSON.encode({ ok = true, kr1_state = st0 })
         if not (KR2_LUA_DLL.is_file() and KR2_EXE.is_file()):
             self.skipTest("KR2 Steam binaries not found locally")
 
-        preloads = _build_full_game_preloads("kr2", KR2_EXE)
-        lua_script = _love_stub_preamble(KR2_ADAPTER.parent, "kr2") + """
+        preloads = build_full_game_preloads("kr2", KR2_EXE)
+        lua_script = love_stub_preamble(KR2_ADAPTER.parent, "kr2") + """
 local i18n = require("i18n")
 i18n.current_locale = "zh-Hans"
 i18n.msgs = { ["zh-Hans"] = require("strings_zh"), en = require("strings_en") }
@@ -320,7 +265,7 @@ bridge:init()
 local st = bridge.dispatch_request({ id = 1, cmd = "get_state" }).data
 return _REAL_JSON.encode({ ok = true, kr2_state = st })
 """
-        res = json.loads(_run_luajit_with_real_modules(KR2_LUA_DLL, KR2_EXE, preloads, lua_script))
+        res = json.loads(run_luajit(KR2_LUA_DLL, KR2_EXE, lua_script, preloads))
         self.assertTrue(res["ok"])
 
         lo = build_loadout_report(res["kr2_state"])
@@ -357,8 +302,8 @@ return _REAL_JSON.encode({ ok = true, kr2_state = st })
         if not (KR3_LUA_DLL.is_file() and KR3_EXE.is_file()):
             self.skipTest("KR3 Steam binaries not found locally")
 
-        preloads = _build_full_game_preloads("kr3", KR3_EXE)
-        lua_script = _love_stub_preamble(KR3_ADAPTER.parent, "kr3") + """
+        preloads = build_full_game_preloads("kr3", KR3_EXE)
+        lua_script = love_stub_preamble(KR3_ADAPTER.parent, "kr3") + """
 local i18n = require("i18n")
 i18n.current_locale = "en"
 i18n.msgs = { en = require("strings_en") }
@@ -549,7 +494,7 @@ assert(mv_xy.ok == true and mv_xy.data.rally_pos.x == 420 and mv_xy.data.near_to
 
 return _REAL_JSON.encode({ ok = true, catha_idle10 = st_idle10 })
 """
-        res = json.loads(_run_luajit_with_real_modules(KR3_LUA_DLL, KR3_EXE, preloads, lua_script))
+        res = json.loads(run_luajit(KR3_LUA_DLL, KR3_EXE, lua_script, preloads))
         self.assertTrue(res["ok"])
 
         # Verify Catha 0-indexed ultimate in build_loadout_report + idle hint in summarize_state!
@@ -868,7 +813,7 @@ class TestPatch26NotesFingerprintAndMCP(unittest.TestCase):
                 return {"ok": True, "data": {"paused": True}}
             return {"ok": False, "error": {"code": "UNKNOWN_COMMAND", "message": cmd}}
 
-        with tempfile.TemporaryDirectory() as td, _CallbackBridgeServer(handler) as srv:
+        with tempfile.TemporaryDirectory() as td, CallbackBridgeServer(handler) as srv:
             mcp, sess = create_server(host="127.0.0.1", port=srv.port, data_dir=Path(td))
             try:
                 # 1. Exact 4-tool MCP invariance

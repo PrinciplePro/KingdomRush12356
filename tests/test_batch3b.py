@@ -1,5 +1,6 @@
 """Batch 3B offline checks against Steam LuaJIT, menus, entities, levels and paths."""
 
+import tempfile
 import unittest
 from unittest.mock import Mock
 
@@ -8,43 +9,10 @@ from mcp_bridge.session import TacticalSession
 from tactics.advisor import summarize_state
 from tactics.bridge_client import BridgeCommandError
 from tactics.topology import analyze_tower_topology
-from tests.test_batch2 import _run_native
-from tests.test_batch3a import _BATTLE
+from tests.support.luajit import GAMES, L02_ROSTER, native
 
 
-GAMES = ("kr1", "kr2", "kr3")
-_PATHS = """
-KR_PATH_GAME = KR_GAME
-local function load_entry(name)
-    local key = name:gsub("^"..KR_GAME.."/",""):gsub("%.lua$",""):gsub("/",".")
-    return (assert(package.preload[key], name))
-end
-love.filesystem.load = load_entry
-love.filesystem.isFile = function(name) return load_entry(name) ~= nil end
-local G = require("grid_db")
-local function level_paths(idx)
-    local name = string.format("level%02d",idx)
-    assert(G:load(name))
-    P:load(name,{left=0, right=REF_W, top=REF_H, bottom=0})
-    assert(#P.paths>0)
-    store.level_idx = idx
-end
-"""
-
-_L02 = """
-level_paths(2)
-local level = require("data.levels.level02_" .. (KR_GAME=="kr2" and "loc" or "data"))
-for _,v in ipairs(level.entities_list or level.holders) do
-    if level.holders or (v.template:find("^tower_") and
-            (v["editor.game_mode"]==0 or v["editor.game_mode"]==GAME_MODE_CAMPAIGN)) then
-        local name = v.template or (v.type=="legionarcher" and "tower_archer_hammerhold" or "tower_holder")
-        local e = spawn(name)
-        e.pos = v.pos
-        e.tower.holder_id = v["tower.holder_id"] or v.id
-        e.tower.default_rally_pos = v["tower.default_rally_pos"] or v.rally_pos
-        if e.barrack then e.barrack.rally_pos = e.tower.default_rally_pos end
-    end
-end
+_L02 = L02_ROSTER + """
 local state = call("get_state")
 return _REAL_JSON.encode({state=state,events=call("get_events")})
 """
@@ -65,10 +33,6 @@ end
 """
 
 
-def native(gid, script):
-    return _run_native(gid, _BATTLE + _PATHS + script)
-
-
 class Batch3B(unittest.TestCase):
     def test_observe_bytes_l02_campaign(self):
         # Fixed Batch 3A offline store, no overlay or saved notes, actual L02 campaign roster.
@@ -81,7 +45,9 @@ class Batch3B(unittest.TestCase):
                 self.assertFalse(any(t.get("special_holder") for t in digest["towers"]))
 
     def session_for(self, data):
-        session = TacticalSession(data_dir="./tests/_no_notes", poll_interval=0.001)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        session = TacticalSession(data_dir=tmp.name, poll_interval=0.001)
         session._client = Mock()
         session._client.get_state.return_value = data["state"]
         session._client.get_events.side_effect = lambda since_seq, **kw: {

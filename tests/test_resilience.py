@@ -16,9 +16,9 @@ from mcp_bridge.session import REPO_ROOT, TacticalSession
 from scripts import smoke_phase1b, smoke_phase3
 from tactics import notes
 from tactics.bridge_client import BridgeCommandError, BridgeConnectionError, BridgeProtocolError, KRBridgeClient
-from tests.test_batch2 import COMMON_DIR, _CallbackBridgeServer, _run_native
-from tests.test_batch3a import _BATTLE
-from tests.test_phase3 import _make_initial_state, _MockBridgeServer
+from tests.support.bridge import CallbackBridgeServer, MockBridgeServer, make_initial_state
+from tests.support.luajit import BATTLE, run_native
+from tests.support.paths import COMMON_DIR
 
 KEY = {"game_id": "kr3", "level_idx": 1, "level_mode": 1, "level_difficulty": 2}
 BUILD = {"cmd": "build_tower", "holder_id": "29", "template": "tower_build_archer"}
@@ -55,9 +55,9 @@ return _REAL_JSON.encode(bought)
         strip = f'package.path = package.path:gsub("{COMMON_DIR.as_posix()}/%?%.lua;", "")\n'.replace("-", "%-")
         for gid in ("kr1", "kr2", "kr3"):
             with self.subTest(gid=gid):
-                expected = _run_native(gid, _BATTLE + body)
+                expected = run_native(gid, BATTLE + body)
                 guard = 'assert(not pcall(require, "bridge_core"), "fallback not exercised")\n'
-                self.assertEqual(_run_native(gid, strip + guard + _BATTLE + body), expected)
+                self.assertEqual(run_native(gid, strip + guard + BATTLE + body), expected)
 
 
 class SessionCase(unittest.TestCase):
@@ -66,7 +66,7 @@ class SessionCase(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.session = TacticalSession(data_dir=tmp.name, poll_interval=0)
         self.client = self.session._client = Mock()
-        self.state = _make_initial_state()
+        self.state = make_initial_state()
         self.state["event_epoch"] = 1
         self.events = []
         self.client.get_state.side_effect = lambda **kw: json.loads(json.dumps(self.state))
@@ -192,7 +192,7 @@ class TestUnsettledRuns(SessionCase):
         with self.assertRaises(BridgeConnectionError):
             self.session.observe()
         self.session.close()
-        self.state = _make_initial_state()
+        self.state = make_initial_state()
         self.state["event_epoch"] = 2
         self.client.get_state.side_effect = lambda **kw: json.loads(json.dumps(self.state))
         self.session.observe()
@@ -341,7 +341,7 @@ class TestClientTimeout(unittest.TestCase):
         self.assertEqual([client.ping(), client.ping()], [{}, {}])
 
 
-class _CurrentBridge(_MockBridgeServer):
+class _CurrentBridge(MockBridgeServer):
     """Phase 3 mock reporting the shipped version, with the remaining smoke commands."""
 
     drop_epoch = False
@@ -405,7 +405,7 @@ class TestSmokeScripts(unittest.TestCase):
 
     def test_phase1b_accepts_current_bridge_and_names_missing_state(self):
         writes = []
-        state = _make_initial_state()
+        state = make_initial_state()
 
         def handler(cmd, params):
             if cmd == "ping":
@@ -415,7 +415,7 @@ class TestSmokeScripts(unittest.TestCase):
             writes.append(cmd)
             return {"ok": False, "error": {"code": "FIRST_WRITE", "message": "reached"}}
 
-        with _CallbackBridgeServer(handler) as srv:
+        with CallbackBridgeServer(handler) as srv:
             def run():
                 smoke_phase1b.run_smoke("127.0.0.1", srv.port, check_slot1_hash=False)
 

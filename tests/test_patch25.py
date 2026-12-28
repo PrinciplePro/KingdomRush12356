@@ -33,12 +33,10 @@ Run:
 from __future__ import annotations
 
 import asyncio
-import ctypes
 import json
 import sys
 import tempfile
 import unittest
-import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -51,71 +49,19 @@ from tactics.advisor import build_loadout_report, summarize_state
 from tactics.blackbox import BlackboxRecorder
 from tactics.bridge_client import BridgeCommandError
 from tactics.notes import note_path_for, update_note_from_analysis
-from tests.test_batch1 import KR3_ADAPTER, KR3_EXE, KR3_LUA_DLL
-from tests.test_batch2 import _CallbackBridgeServer, _common_lua_preamble
-from tests.test_kr1_kr2 import (
+from tests.support.bridge import CallbackBridgeServer
+from tests.support.luajit import common_lua_preamble, run_luajit
+from tests.support.paths import (
     KR1_ADAPTER,
     KR1_EXE,
     KR1_LUA_DLL,
     KR2_ADAPTER,
     KR2_EXE,
     KR2_LUA_DLL,
+    KR3_ADAPTER,
+    KR3_EXE,
+    KR3_LUA_DLL,
 )
-
-
-def _run_luajit_with_real_modules(
-    dll_path: Path,
-    exe_path: Path,
-    preload_entries: list[tuple[str, str]],
-    lua_source: str,
-) -> str:
-    """Execute Lua inside a game's real LuaJIT 2.0.4 VM with real embedded game bytecode preloaded."""
-    lua = ctypes.CDLL(str(dll_path))
-    lua.luaL_newstate.restype = ctypes.c_void_p
-    lua.luaL_openlibs.argtypes = [ctypes.c_void_p]
-    lua.luaL_loadbuffer.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p]
-    lua.luaL_loadbuffer.restype = ctypes.c_int
-    lua.lua_pcall.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int]
-    lua.lua_pcall.restype = ctypes.c_int
-    lua.lua_tolstring.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_size_t)]
-    lua.lua_tolstring.restype = ctypes.c_char_p
-    lua.lua_setfield.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_char_p]
-    lua.lua_close.argtypes = [ctypes.c_void_p]
-
-    LUA_GLOBALSINDEX = -10002
-    L = lua.luaL_newstate()
-    if not L:
-        raise AssertionError("luaL_newstate() returned NULL")
-    try:
-        lua.luaL_openlibs(L)
-        with zipfile.ZipFile(exe_path, "r") as zf:
-            json_bc = zf.read("lib/json.lua")
-            assert lua.luaL_loadbuffer(L, json_bc, len(json_bc), b"@lib/json.lua") == 0
-            assert lua.lua_pcall(L, 0, 1, 0) == 0
-            lua.lua_setfield(L, LUA_GLOBALSINDEX, b"_REAL_JSON")
-
-            for mod_name, zpath in preload_entries:
-                bc = zf.read(zpath)
-                assert lua.luaL_loadbuffer(L, bc, len(bc), f"@{zpath}".encode()) == 0, f"load failed: {zpath}"
-                lua.lua_setfield(L, LUA_GLOBALSINDEX, b"_PRELOAD_FN")
-                reg = f"package.preload[{mod_name!r}] = _PRELOAD_FN; _PRELOAD_FN = nil".encode()
-                assert lua.luaL_loadbuffer(L, reg, len(reg), b"=preload_reg") == 0
-                assert lua.lua_pcall(L, 0, 0, 0) == 0
-
-        code = lua_source.encode("utf-8")
-        if lua.luaL_loadbuffer(L, code, len(code), b"=patch25_test") != 0:
-            n = ctypes.c_size_t()
-            err = lua.lua_tolstring(L, -1, ctypes.byref(n)).decode("utf-8", errors="replace")
-            raise AssertionError(f"Lua compile error: {err}")
-        if lua.lua_pcall(L, 0, 1, 0) != 0:
-            n = ctypes.c_size_t()
-            err = lua.lua_tolstring(L, -1, ctypes.byref(n)).decode("utf-8", errors="replace")
-            raise AssertionError(f"Lua runtime error: {err}")
-        n = ctypes.c_size_t()
-        raw = lua.lua_tolstring(L, -1, ctypes.byref(n))
-        return raw.decode("utf-8") if raw else ""
-    finally:
-        lua.lua_close(L)
 
 
 class TestPatch25RealLuaJIT(unittest.TestCase):
@@ -137,7 +83,7 @@ class TestPatch25RealLuaJIT(unittest.TestCase):
         if not (KR1_LUA_DLL.is_file() and KR1_EXE.is_file()):
             self.skipTest("KR1 Steam binaries not found locally")
 
-        lua_script = _common_lua_preamble(KR1_ADAPTER.parent) + """
+        lua_script = common_lua_preamble(KR1_ADAPTER.parent) + """
 function _(s) return s end
 require("constants")
 package.preload["storage"] = function() return { active_slot_idx = 3 } end
@@ -254,7 +200,7 @@ assert(#st_nil.battle.upgrades.capped == 0)
 
 return _REAL_JSON.encode({ ok = true, iron_state = st_iron })
 """
-        raw = _run_luajit_with_real_modules(KR1_LUA_DLL, KR1_EXE, self._base_preloads("kr1"), lua_script)
+        raw = run_luajit(KR1_LUA_DLL, KR1_EXE, lua_script, self._base_preloads("kr1"))
         res = json.loads(raw)
         self.assertTrue(res["ok"])
 
@@ -280,7 +226,7 @@ return _REAL_JSON.encode({ ok = true, iron_state = st_iron })
         if not (KR2_LUA_DLL.is_file() and KR2_EXE.is_file()):
             self.skipTest("KR2 Steam binaries not found locally")
 
-        lua_script = _common_lua_preamble(KR2_ADAPTER.parent) + """
+        lua_script = common_lua_preamble(KR2_ADAPTER.parent) + """
 function _(s) return s end
 require("constants")
 package.preload["storage"] = function() return { active_slot_idx = 3 } end
@@ -357,7 +303,7 @@ end
 return _REAL_JSON.encode({ ok = true, kr2_verified = true })
 """
         res = json.loads(
-            _run_luajit_with_real_modules(KR2_LUA_DLL, KR2_EXE, self._base_preloads("kr2"), lua_script)
+            run_luajit(KR2_LUA_DLL, KR2_EXE, lua_script, self._base_preloads("kr2"))
         )
         self.assertTrue(res["ok"] and res["kr2_verified"])
 
@@ -365,7 +311,7 @@ return _REAL_JSON.encode({ ok = true, kr2_verified = true })
         if not (KR3_LUA_DLL.is_file() and KR3_EXE.is_file()):
             self.skipTest("KR3 Steam binaries not found locally")
 
-        lua_script = _common_lua_preamble(KR3_ADAPTER.parent) + """
+        lua_script = common_lua_preamble(KR3_ADAPTER.parent) + """
 function _(s) return s end
 require("constants")
 package.preload["storage"] = function() return { active_slot_idx = 3 } end
@@ -473,7 +419,7 @@ assert(#fm.rock_thrower.locked_specializations == 2)
 return _REAL_JSON.encode({ ok = true, kr3_state = st })
 """
         res = json.loads(
-            _run_luajit_with_real_modules(KR3_LUA_DLL, KR3_EXE, self._base_preloads("kr3"), lua_script)
+            run_luajit(KR3_LUA_DLL, KR3_EXE, lua_script, self._base_preloads("kr3"))
         )
         self.assertTrue(res["ok"])
         kr3_state = res["kr3_state"]
@@ -607,7 +553,7 @@ class TestPatch25MCPCompactnessAndBackcompat(unittest.TestCase):
                 return {"ok": True, "data": {"events": [], "last_seq": 0, "dropped": 0}}
             return {"ok": False, "error": {"code": "UNKNOWN_COMMAND", "message": cmd}}
 
-        with tempfile.TemporaryDirectory() as td, _CallbackBridgeServer(handler) as srv:
+        with tempfile.TemporaryDirectory() as td, CallbackBridgeServer(handler) as srv:
             mcp, sess = create_server(host="127.0.0.1", port=srv.port, data_dir=Path(td))
             try:
                 # 1. Strict 4-tool MCP invariant
@@ -670,7 +616,7 @@ class TestPatch25MCPCompactnessAndBackcompat(unittest.TestCase):
         if not (KR1_LUA_DLL.is_file() and KR1_EXE.is_file()):
             self.skipTest("KR1 Steam binaries not found locally")
 
-        lua_script = _common_lua_preamble(KR1_ADAPTER.parent) + """
+        lua_script = common_lua_preamble(KR1_ADAPTER.parent) + """
 package.preload["storage"] = function() return { active_slot_idx = 3 } end
 package.preload["path_db"] = function() return { paths = {} } end
 -- Intentionally omit `upgrades` and `data.tower_menus_data`
@@ -711,7 +657,7 @@ assert(st.battle.upgrades == nil, "upgrades must be omitted cleanly when unavail
 assert(st.battle.tower_families == nil, "tower_families must be omitted cleanly when tower_menus_data absent")
 return _REAL_JSON.encode({ ok = true, state = st })
 """
-        res = json.loads(_run_luajit_with_real_modules(KR1_LUA_DLL, KR1_EXE, [], lua_script))
+        res = json.loads(run_luajit(KR1_LUA_DLL, KR1_EXE, lua_script, []))
         self.assertTrue(res["ok"])
         lo = build_loadout_report(res["state"])
         self.assertEqual(lo["rules"]["mode_name"], "campaign")

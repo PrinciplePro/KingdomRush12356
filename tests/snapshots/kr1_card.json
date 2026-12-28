@@ -1,0 +1,523 @@
+[
+ {
+  "blocked": false,
+  "build_options": [
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 1,
+    "price": 70,
+    "range": 140,
+    "target_template": "tower_archer_1",
+    "template": "tower_build_archer"
+   },
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 2,
+    "price": 70,
+    "rally_range": 145,
+    "target_template": "tower_barrack_1",
+    "template": "tower_build_barrack"
+   },
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 3,
+    "price": 100,
+    "range": 140,
+    "target_template": "tower_mage_1",
+    "template": "tower_build_mage"
+   },
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 4,
+    "price": 125,
+    "range": 160,
+    "target_template": "tower_engineer_1",
+    "template": "tower_build_engineer"
+   }
+  ],
+  "can_be_sold": false,
+  "can_rally": false,
+  "constructing": false,
+  "holder_id": "1",
+  "id": 7,
+  "is_holder": true,
+  "level": 1,
+  "pos": {
+   "x": 624,
+   "y": 569
+  },
+  "power_options": [],
+  "rally_pos": {
+   "x": 701,
+   "y": 605
+  },
+  "range_offset": {
+   "x": 0,
+   "y": 12
+  },
+  "spent": 0,
+  "template_name": "tower_holder_grass",
+  "type": "holder",
+  "upgrade_options": []
+ },
+ {
+  "blocked": false,
+  "build_options": [
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 1,
+    "price": 70,
+    "range": 140,
+    "target_template": "tower_archer_1",
+    "template": "tower_build_archer"
+   },
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 2,
+    "price": 70,
+    "rally_range": 145,
+    "target_template": "tower_barrack_1",
+    "template": "tower_build_barrack"
+   },
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 3,
+    "price": 100,
+    "range": 140,
+    "target_template": "tower_mage_1",
+    "template": "tower_build_mage"
+   },
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 4,
+    "price": 125,
+    "range": 160,
+    "target_template": "tower_engineer_1",
+    "template": "tower_build_engineer"
+   }
+  ],
+  "can_be_sold": false,
+  "can_rally": false,
+  "constructing": false,
+  "holder_id": "2",
+  "id": 6,
+  "is_holder": true,
+  "level": 1,
+  "pos": {
+   "x": 448,
+   "y": 553
+  },
+  "power_options": [],
+  "rally_pos": {
+   "x": 539,
+   "y": 554
+  },
+  "range_offset": {
+   "x": 0,
+   "y": 12
+  },
+  "spent": 0,
+  "template_name": "tower_holder_grass",
+  "type": "holder",
+  "upgrade_options": []
+ },
+ {
+  "blocked": false,
+  "build_options": [
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 1,
+    "price": 70,
+    "range": 140,
+    "target_template": "tower_archer_1",
+    "template": "tower_build_archer"
+   },
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 2,
+    "price": 70,
+    "rally_range": 145,
+    "target_template": "tower_barrack_1",
+    "template": "tower_build_barrack"
+   },
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 3,
+    "price": 100,
+    "range": 140,
+    "target_template": "tower_mage_1",
+    "template": "tower_build_mage"
+   },
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 4,
+    "price": 125,
+    "range": 160,
+    "target_template": "tower_engineer_1",
+    "template": "tower_build_engineer"
+   }
+  ],
+  "can_be_sold": false,
+  "can_rally": false,
+  "constructing": false,
+  "holder_id": "3",
+  "id": 4,
+  "is_holder": true,
+  "level": 1,
+  "pos": {
+   "x": 378,
+   "y": 407
+  },
+  "power_options": [],
+  "rally_pos": {
+   "x": 378,
+   "y": 503
+  },
+  "range_offset": {
+   "x": 0,
+   "y": 12
+  },
+  "spent": 0,
+  "template_name": "tower_holder_grass",
+  "type": "holder",
+  "upgrade_options": []
+ },
+ {
+  "blocked": false,
+  "build_options": [
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 1,
+    "price": 70,
+    "range": 140,
+    "target_template": "tower_archer_1",
+    "template": "tower_build_archer"
+   },
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 2,
+    "price": 70,
+    "rally_range": 145,
+    "target_template": "tower_barrack_1",
+    "template": "tower_build_barrack"
+   },
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 3,
+    "price": 100,
+    "range": 140,
+    "target_template": "tower_mage_1",
+    "template": "tower_build_mage"
+   },
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 4,
+    "price": 125,
+    "range": 160,
+    "target_template": "tower_engineer_1",
+    "template": "tower_build_engineer"
+   }
+  ],
+  "can_be_sold": false,
+  "can_rally": false,
+  "constructing": false,
+  "holder_id": "4",
+  "id": 3,
+  "is_holder": true,
+  "level": 1,
+  "pos": {
+   "x": 553,
+   "y": 281
+  },
+  "power_options": [],
+  "rally_pos": {
+   "x": 539,
+   "y": 373
+  },
+  "range_offset": {
+   "x": 0,
+   "y": 12
+  },
+  "spent": 0,
+  "template_name": "tower_holder_grass",
+  "type": "holder",
+  "upgrade_options": []
+ },
+ {
+  "blocked": false,
+  "build_options": [],
+  "can_be_sold": true,
+  "can_rally": true,
+  "card": {
+   "auto_replenish": true,
+   "capacity": 3,
+   "description": "sha256:3373f69ac3f171dc",
+   "name": "Footmen Barracks",
+   "respawn_sec": 10,
+   "template": "tower_barrack_2",
+   "unit": {
+    "armor": 0.15,
+    "hp_max": 100,
+    "magic_armor": 0,
+    "melee": {
+     "can_hit_air": false,
+     "cooldown_sec": 1.3666666666667,
+     "damage_max": 4,
+     "damage_min": 3,
+     "damage_type": "physical",
+     "excludes_cliff": true
+    },
+    "template": "soldier_footmen"
+   }
+  },
+  "constructing": false,
+  "holder_id": "5",
+  "id": 10,
+  "is_holder": false,
+  "level": 2,
+  "pos": {
+   "x": 564,
+   "y": 138
+  },
+  "power_options": [],
+  "rally_pos": {
+   "x": 559,
+   "y": 229
+  },
+  "rally_range": 145,
+  "range_offset": {
+   "x": 0,
+   "y": 12
+  },
+  "refund_gold": 108,
+  "soldiers": {
+   "alive": 0,
+   "min_hp_ratio": 0,
+   "next_respawn_sec": 0,
+   "total": 3
+  },
+  "spent": 180,
+  "template_name": "tower_barrack_2",
+  "type": "barrack",
+  "upgrade_options": [
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "card": {
+     "auto_replenish": true,
+     "capacity": 3,
+     "description": "sha256:fab0eca2ae072b57",
+     "name": "Knights Barracks",
+     "respawn_sec": 10,
+     "template": "tower_barrack_3",
+     "unit": {
+      "armor": 0.3,
+      "hp_max": 150,
+      "magic_armor": 0,
+      "melee": {
+       "can_hit_air": false,
+       "cooldown_sec": 1.3666666666667,
+       "damage_max": 10,
+       "damage_min": 6,
+       "damage_type": "physical",
+       "excludes_cliff": true
+      },
+      "template": "soldier_knight"
+     }
+    },
+    "place": 5,
+    "price": 160,
+    "rally_range": 145,
+    "target_template": "tower_barrack_3",
+    "template": "tower_barrack_3"
+   }
+  ]
+ },
+ {
+  "blocked": false,
+  "build_options": [
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "card": {
+     "attack": {
+      "can_hit_air": true,
+      "cooldown_sec": 0.8,
+      "damage_max": 6,
+      "damage_min": 4,
+      "damage_type": "physical",
+      "projectile": "arrow_1"
+     },
+     "description": "sha256:7d0df9386ca572e6",
+     "name": "Archer Tower",
+     "range": 140,
+     "template": "tower_archer_1"
+    },
+    "place": 1,
+    "price": 70,
+    "range": 140,
+    "target_template": "tower_archer_1",
+    "template": "tower_build_archer"
+   },
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "card": {
+     "auto_replenish": true,
+     "capacity": 3,
+     "description": "sha256:155ad17a679b6182",
+     "name": "Militia Barracks",
+     "respawn_sec": 10,
+     "template": "tower_barrack_1",
+     "unit": {
+      "armor": 0,
+      "hp_max": 50,
+      "magic_armor": 0,
+      "melee": {
+       "can_hit_air": false,
+       "cooldown_sec": 1,
+       "damage_max": 3,
+       "damage_min": 1,
+       "damage_type": "physical",
+       "excludes_cliff": true
+      },
+      "template": "soldier_militia"
+     }
+    },
+    "place": 2,
+    "price": 70,
+    "rally_range": 145,
+    "target_template": "tower_barrack_1",
+    "template": "tower_build_barrack"
+   },
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "card": {
+     "attack": {
+      "can_hit_air": true,
+      "cooldown_sec": 1.5,
+      "damage_max": 17,
+      "damage_min": 9,
+      "damage_type": "magical",
+      "projectile": "bolt_1"
+     },
+     "description": "sha256:cdb9a7e591b31370",
+     "name": "Mage Tower",
+     "range": 140,
+     "template": "tower_mage_1"
+    },
+    "place": 3,
+    "price": 100,
+    "range": 140,
+    "target_template": "tower_mage_1",
+    "template": "tower_build_mage"
+   },
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "card": {
+     "attack": {
+      "armor_factor": 0.5,
+      "can_hit_air": false,
+      "cooldown_sec": 3,
+      "damage_max": 15,
+      "damage_min": 8,
+      "damage_type": "explosion",
+      "projectile": "bomb",
+      "radius": 62.4
+     },
+     "description": "sha256:0df8cbba7c03d22c",
+     "name": "Dwarven Bombard",
+     "range": 160,
+     "template": "tower_engineer_1"
+    },
+    "place": 4,
+    "price": 125,
+    "range": 160,
+    "target_template": "tower_engineer_1",
+    "template": "tower_build_engineer"
+   }
+  ],
+  "can_be_sold": false,
+  "can_rally": false,
+  "constructing": false,
+  "holder_id": "6",
+  "id": 5,
+  "is_holder": true,
+  "level": 1,
+  "pos": {
+   "x": 623,
+   "y": 490
+  },
+  "power_options": [],
+  "rally_pos": {
+   "x": 717,
+   "y": 535
+  },
+  "range_offset": {
+   "x": 0,
+   "y": 12
+  },
+  "spent": 0,
+  "template_name": "tower_holder_grass",
+  "type": "holder",
+  "upgrade_options": []
+ },
+ {
+  "attack_range": 140,
+  "blocked": false,
+  "build_options": [],
+  "can_be_sold": true,
+  "can_rally": false,
+  "constructing": false,
+  "holder_id": "7",
+  "id": 12,
+  "is_holder": false,
+  "level": 1,
+  "pos": {
+   "x": 455,
+   "y": 261
+  },
+  "power_options": [],
+  "rally_pos": {
+   "x": 433,
+   "y": 354
+  },
+  "range_offset": {
+   "x": 0,
+   "y": 12
+  },
+  "refund_gold": 42,
+  "spent": 70,
+  "template_name": "tower_archer_1",
+  "type": "archer",
+  "upgrade_options": [
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 5,
+    "price": 110,
+    "range": 160,
+    "target_template": "tower_archer_2",
+    "template": "tower_archer_2"
+   }
+  ]
+ }
+]

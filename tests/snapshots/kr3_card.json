@@ -1,0 +1,653 @@
+[
+ {
+  "blocked": false,
+  "build_options": [
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 1,
+    "price": 70,
+    "range": 160,
+    "target_template": "tower_archer_1",
+    "template": "tower_build_archer"
+   },
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 2,
+    "price": 100,
+    "rally_range": 145,
+    "target_template": "tower_barrack_1",
+    "template": "tower_build_barrack"
+   },
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 3,
+    "price": 100,
+    "range": 140,
+    "target_template": "tower_mage_1",
+    "template": "tower_build_mage"
+   },
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 4,
+    "price": 125,
+    "range": 150,
+    "target_template": "tower_rock_thrower_1",
+    "template": "tower_build_rock_thrower"
+   }
+  ],
+  "can_be_sold": false,
+  "can_rally": false,
+  "constructing": false,
+  "holder_id": "20",
+  "id": 8,
+  "is_holder": true,
+  "level": 1,
+  "pos": {
+   "x": 339,
+   "y": 388
+  },
+  "power_options": [],
+  "rally_pos": {
+   "x": 326,
+   "y": 469
+  },
+  "range_offset": {
+   "x": 0,
+   "y": 12
+  },
+  "spent": 0,
+  "template_name": "tower_holder_elven_woods",
+  "type": "holder",
+  "upgrade_options": []
+ },
+ {
+  "blocked": false,
+  "build_options": [],
+  "can_be_sold": true,
+  "can_rally": true,
+  "card": {
+   "auto_replenish": true,
+   "capacity": 3,
+   "description": "sha256:b0d3eff9b1e08dda",
+   "name": "Warden Barracks",
+   "respawn_sec": 14,
+   "template": "tower_barrack_2",
+   "unit": {
+    "armor": 0.4,
+    "hp_max": 90,
+    "magic_armor": 0,
+    "melee": {
+     "can_hit_air": false,
+     "cooldown_sec": 1,
+     "damage_max": 7,
+     "damage_min": 3,
+     "damage_type": "physical",
+     "excludes_cliff": true
+    },
+    "ranged": {
+     "can_hit_air": true,
+     "cooldown_sec": 1.7,
+     "damage_max": 7,
+     "damage_min": 3,
+     "damage_type": "physical",
+     "min_range": 25,
+     "projectile": "arrow_soldier_barrack_2",
+     "range": 140
+    },
+    "template": "soldier_barrack_2"
+   }
+  },
+  "constructing": false,
+  "holder_id": "21",
+  "id": 13,
+  "is_holder": false,
+  "level": 2,
+  "pos": {
+   "x": 732,
+   "y": 192
+  },
+  "power_options": [],
+  "rally_pos": {
+   "x": 718,
+   "y": 291
+  },
+  "rally_range": 145,
+  "range_offset": {
+   "x": 0,
+   "y": 12
+  },
+  "refund_gold": 156,
+  "soldiers": {
+   "alive": 0,
+   "min_hp_ratio": 0,
+   "next_respawn_sec": 0,
+   "total": 3
+  },
+  "spent": 260,
+  "template_name": "tower_barrack_2",
+  "type": "barrack",
+  "upgrade_options": [
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "card": {
+     "auto_replenish": true,
+     "capacity": 3,
+     "description": "sha256:be55ef83ef592e4e",
+     "name": "Ranger Barracks",
+     "respawn_sec": 14,
+     "template": "tower_barrack_3",
+     "unit": {
+      "armor": 0.5,
+      "hp_max": 140,
+      "magic_armor": 0,
+      "melee": {
+       "can_hit_air": false,
+       "cooldown_sec": 1,
+       "damage_max": 12,
+       "damage_min": 8,
+       "damage_type": "physical",
+       "excludes_cliff": true
+      },
+      "ranged": {
+       "can_hit_air": true,
+       "cooldown_sec": 1.5,
+       "damage_max": 12,
+       "damage_min": 8,
+       "damage_type": "physical",
+       "min_range": 25,
+       "projectile": "arrow_soldier_barrack_3",
+       "range": 150
+      },
+      "template": "soldier_barrack_3"
+     }
+    },
+    "place": 5,
+    "price": 250,
+    "rally_range": 145,
+    "target_template": "tower_barrack_3",
+    "template": "tower_barrack_3"
+   }
+  ]
+ },
+ {
+  "blocked": false,
+  "build_options": [
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 1,
+    "price": 70,
+    "range": 160,
+    "target_template": "tower_archer_1",
+    "template": "tower_build_archer"
+   },
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 2,
+    "price": 100,
+    "rally_range": 145,
+    "target_template": "tower_barrack_1",
+    "template": "tower_build_barrack"
+   },
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 3,
+    "price": 100,
+    "range": 140,
+    "target_template": "tower_mage_1",
+    "template": "tower_build_mage"
+   },
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 4,
+    "price": 125,
+    "range": 150,
+    "target_template": "tower_rock_thrower_1",
+    "template": "tower_build_rock_thrower"
+   }
+  ],
+  "can_be_sold": false,
+  "can_rally": false,
+  "constructing": false,
+  "holder_id": "22",
+  "id": 10,
+  "is_holder": true,
+  "level": 1,
+  "pos": {
+   "x": 729,
+   "y": 509
+  },
+  "power_options": [],
+  "rally_pos": {
+   "x": 703,
+   "y": 462
+  },
+  "range_offset": {
+   "x": 0,
+   "y": 12
+  },
+  "spent": 0,
+  "template_name": "tower_holder_elven_woods",
+  "type": "holder",
+  "upgrade_options": []
+ },
+ {
+  "blocked": false,
+  "build_options": [
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 1,
+    "price": 70,
+    "range": 160,
+    "target_template": "tower_archer_1",
+    "template": "tower_build_archer"
+   },
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 2,
+    "price": 100,
+    "rally_range": 145,
+    "target_template": "tower_barrack_1",
+    "template": "tower_build_barrack"
+   },
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 3,
+    "price": 100,
+    "range": 140,
+    "target_template": "tower_mage_1",
+    "template": "tower_build_mage"
+   },
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 4,
+    "price": 125,
+    "range": 150,
+    "target_template": "tower_rock_thrower_1",
+    "template": "tower_build_rock_thrower"
+   }
+  ],
+  "can_be_sold": false,
+  "can_rally": false,
+  "constructing": false,
+  "holder_id": "23",
+  "id": 7,
+  "is_holder": true,
+  "level": 1,
+  "pos": {
+   "x": 717,
+   "y": 384
+  },
+  "power_options": [],
+  "rally_pos": {
+   "x": 745,
+   "y": 316
+  },
+  "range_offset": {
+   "x": 0,
+   "y": 12
+  },
+  "spent": 0,
+  "template_name": "tower_holder_elven_woods",
+  "type": "holder",
+  "upgrade_options": []
+ },
+ {
+  "blocked": false,
+  "build_options": [
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 1,
+    "price": 70,
+    "range": 160,
+    "target_template": "tower_archer_1",
+    "template": "tower_build_archer"
+   },
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 2,
+    "price": 100,
+    "rally_range": 145,
+    "target_template": "tower_barrack_1",
+    "template": "tower_build_barrack"
+   },
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 3,
+    "price": 100,
+    "range": 140,
+    "target_template": "tower_mage_1",
+    "template": "tower_build_mage"
+   },
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 4,
+    "price": 125,
+    "range": 150,
+    "target_template": "tower_rock_thrower_1",
+    "template": "tower_build_rock_thrower"
+   }
+  ],
+  "can_be_sold": false,
+  "can_rally": false,
+  "constructing": false,
+  "holder_id": "24",
+  "id": 5,
+  "is_holder": true,
+  "level": 1,
+  "pos": {
+   "x": 274,
+   "y": 335
+  },
+  "power_options": [],
+  "rally_pos": {
+   "x": 262,
+   "y": 279
+  },
+  "range_offset": {
+   "x": 0,
+   "y": 12
+  },
+  "spent": 0,
+  "template_name": "tower_holder_elven_woods",
+  "type": "holder",
+  "upgrade_options": []
+ },
+ {
+  "blocked": false,
+  "build_options": [
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 1,
+    "price": 70,
+    "range": 160,
+    "target_template": "tower_archer_1",
+    "template": "tower_build_archer"
+   },
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 2,
+    "price": 100,
+    "rally_range": 145,
+    "target_template": "tower_barrack_1",
+    "template": "tower_build_barrack"
+   },
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 3,
+    "price": 100,
+    "range": 140,
+    "target_template": "tower_mage_1",
+    "template": "tower_build_mage"
+   },
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 4,
+    "price": 125,
+    "range": 150,
+    "target_template": "tower_rock_thrower_1",
+    "template": "tower_build_rock_thrower"
+   }
+  ],
+  "can_be_sold": false,
+  "can_rally": false,
+  "constructing": false,
+  "holder_id": "25",
+  "id": 9,
+  "is_holder": true,
+  "level": 1,
+  "pos": {
+   "x": 264,
+   "y": 508
+  },
+  "power_options": [],
+  "rally_pos": {
+   "x": 247,
+   "y": 433
+  },
+  "range_offset": {
+   "x": 0,
+   "y": 12
+  },
+  "spent": 0,
+  "template_name": "tower_holder_elven_woods",
+  "type": "holder",
+  "upgrade_options": []
+ },
+ {
+  "blocked": false,
+  "build_options": [
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 1,
+    "price": 70,
+    "range": 160,
+    "target_template": "tower_archer_1",
+    "template": "tower_build_archer"
+   },
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 2,
+    "price": 100,
+    "rally_range": 145,
+    "target_template": "tower_barrack_1",
+    "template": "tower_build_barrack"
+   },
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 3,
+    "price": 100,
+    "range": 140,
+    "target_template": "tower_mage_1",
+    "template": "tower_build_mage"
+   },
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 4,
+    "price": 125,
+    "range": 150,
+    "target_template": "tower_rock_thrower_1",
+    "template": "tower_build_rock_thrower"
+   }
+  ],
+  "can_be_sold": false,
+  "can_rally": false,
+  "constructing": false,
+  "holder_id": "26",
+  "id": 4,
+  "is_holder": true,
+  "level": 1,
+  "pos": {
+   "x": 655,
+   "y": 334
+  },
+  "power_options": [],
+  "rally_pos": {
+   "x": 650,
+   "y": 274
+  },
+  "range_offset": {
+   "x": 0,
+   "y": 12
+  },
+  "spent": 0,
+  "template_name": "tower_holder_elven_woods",
+  "type": "holder",
+  "upgrade_options": []
+ },
+ {
+  "blocked": false,
+  "build_options": [],
+  "can_be_sold": true,
+  "can_rally": true,
+  "constructing": false,
+  "holder_id": "27",
+  "id": 1,
+  "is_holder": false,
+  "level": 1,
+  "pos": {
+   "x": 258,
+   "y": 199
+  },
+  "power_options": [],
+  "rally_pos": {
+   "x": 308,
+   "y": 249
+  },
+  "rally_range": 145,
+  "range_offset": {
+   "x": 0,
+   "y": 12
+  },
+  "refund_gold": 0,
+  "soldiers": {
+   "alive": 0,
+   "min_hp_ratio": 0,
+   "next_respawn_sec": 0,
+   "total": 3
+  },
+  "spent": 0,
+  "template_name": "tower_barrack_1",
+  "type": "barrack",
+  "upgrade_options": [
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 5,
+    "price": 160,
+    "rally_range": 145,
+    "target_template": "tower_barrack_2",
+    "template": "tower_barrack_2"
+   }
+  ]
+ },
+ {
+  "attack_range": 160,
+  "blocked": false,
+  "build_options": [],
+  "can_be_sold": true,
+  "can_rally": false,
+  "constructing": false,
+  "holder_id": "28",
+  "id": 15,
+  "is_holder": false,
+  "level": 1,
+  "pos": {
+   "x": 397,
+   "y": 334
+  },
+  "power_options": [],
+  "rally_pos": {
+   "x": 387,
+   "y": 283
+  },
+  "range_offset": {
+   "x": 0,
+   "y": 12
+  },
+  "refund_gold": 42,
+  "spent": 70,
+  "template_name": "tower_archer_1",
+  "type": "archer",
+  "upgrade_options": [
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 5,
+    "price": 110,
+    "range": 180,
+    "target_template": "tower_archer_2",
+    "template": "tower_archer_2"
+   }
+  ]
+ },
+ {
+  "blocked": false,
+  "build_options": [
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 1,
+    "price": 70,
+    "range": 160,
+    "target_template": "tower_archer_1",
+    "template": "tower_build_archer"
+   },
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 2,
+    "price": 100,
+    "rally_range": 145,
+    "target_template": "tower_barrack_1",
+    "template": "tower_build_barrack"
+   },
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 3,
+    "price": 100,
+    "range": 140,
+    "target_template": "tower_mage_1",
+    "template": "tower_build_mage"
+   },
+   {
+    "action": "tw_upgrade",
+    "affordable": true,
+    "place": 4,
+    "price": 125,
+    "range": 150,
+    "target_template": "tower_rock_thrower_1",
+    "template": "tower_build_rock_thrower"
+   }
+  ],
+  "can_be_sold": false,
+  "can_rally": false,
+  "constructing": false,
+  "holder_id": "29",
+  "id": 6,
+  "is_holder": true,
+  "level": 1,
+  "pos": {
+   "x": 592,
+   "y": 384
+  },
+  "power_options": [],
+  "rally_pos": {
+   "x": 576,
+   "y": 465
+  },
+  "range_offset": {
+   "x": 0,
+   "y": 12
+  },
+  "spent": 0,
+  "template_name": "tower_holder_elven_woods",
+  "type": "holder",
+  "upgrade_options": []
+ }
+]

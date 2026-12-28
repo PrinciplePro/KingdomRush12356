@@ -13,6 +13,7 @@ from typing import Any
 
 from PIL import Image, ImageDraw, ImageFont
 
+from tactics.common import HEAVY_ARMOR, tower_slot
 from tactics.topology import DEFAULT_ELLIPSE_ASPECT, analyze_tower_topology, compute_enemy_clusters
 
 TOWER_COLORS: dict[str, tuple[int, int, int]] = {
@@ -353,7 +354,7 @@ def render_tactical_map(
         if not isinstance(pos, dict) or pos.get("x") is None:
             continue
         px, py = w2p(float(pos["x"]), float(pos["y"]))
-        hk = str(t.get("holder_id") if t.get("holder_id") is not None else t.get("id"))
+        hk = str(tower_slot(t))
         tm = topo_map.get(hk) or {}
         is_choke = bool(tm.get("is_choke_point"))
         label = f"T{hk}"
@@ -387,9 +388,9 @@ def render_tactical_map(
         ex, ey = w2p(float(pos["x"]), float(pos["y"]))
         if e.get("flying"):
             ecol = (72, 235, 245)
-        elif float(e.get("armor") or 0.0) >= 0.4:
+        elif float(e.get("armor") or 0.0) >= HEAVY_ARMOR:
             ecol = (210, 218, 226)
-        elif float(e.get("magic_armor") or 0.0) >= 0.4:
+        elif float(e.get("magic_armor") or 0.0) >= HEAVY_ARMOR:
             ecol = (224, 110, 255)
         else:
             ecol = (255, 92, 92)

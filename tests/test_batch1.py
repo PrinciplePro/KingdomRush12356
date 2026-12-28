@@ -42,7 +42,9 @@ from tactics.topology import (
     project_enemy_lead_pos,
 )
 from tactics.visualizer import render_tactical_map
-from tests.test_kr1_kr2 import (
+from tests.support.bridge import MockBridgeServer
+from tests.support.luajit import run_luajit
+from tests.support.paths import (
     COMMON_DIR,
     KR1_ADAPTER,
     KR1_EXE,
@@ -50,14 +52,10 @@ from tests.test_kr1_kr2 import (
     KR2_ADAPTER,
     KR2_EXE,
     KR2_LUA_DLL,
-    _run_luajit_script,
+    KR3_ADAPTER,
+    KR3_EXE,
+    KR3_LUA_DLL,
 )
-from tests.test_phase3 import _MockBridgeServer
-
-KR3_DIR = Path(r"D:\SteamLibrary\steamapps\common\Kingdom Rush Origins")
-KR3_LUA_DLL = KR3_DIR / "lua51.dll"
-KR3_EXE = KR3_DIR / "Kingdom Rush Origins.exe"
-KR3_ADAPTER = REPO_ROOT / "adapters" / "kr3" / "kr_ai_bridge.lua"
 
 
 def _make_straight_paths() -> list[dict[str, Any]]:
@@ -525,7 +523,7 @@ out.after_restart_last_wave_ready = bridge.tracker.last_wave_ready_idx
 
 return _REAL_JSON.encode(out)
 """
-        raw = _run_luajit_script(KR3_LUA_DLL, KR3_EXE, lua_script)
+        raw = run_luajit(KR3_LUA_DLL, KR3_EXE, lua_script)
         data = json.loads(raw)
 
         # 1. Skull-flag human-fair preview checks
@@ -687,7 +685,7 @@ store.entities[801] = store.entities[10].barrack.soldiers[1]
 local after = bridge.dispatch_request({{ id = 2, cmd = "get_state", params = {{}} }}).data.towers[1]
 return _REAL_JSON.encode({{ before = before, after = after }})
 """
-        kr1_res = json.loads(_run_luajit_script(KR1_LUA_DLL, KR1_EXE, kr1_lua))
+        kr1_res = json.loads(run_luajit(KR1_LUA_DLL, KR1_EXE, kr1_lua))
         self.assertFalse(kr1_res["before"]["can_rally"])
         self.assertIsNone(kr1_res["before"].get("soldiers"))
         self.assertTrue(kr1_res["after"]["can_rally"])
@@ -759,7 +757,7 @@ store.entities[912] = store.entities[4].barrack.soldiers[2]
 local after = bridge.dispatch_request({{ id = 2, cmd = "get_state", params = {{}} }}).data.towers
 return _REAL_JSON.encode({{ before = before, after = after }})
 """
-        kr2_res = json.loads(_run_luajit_script(KR2_LUA_DLL, KR2_EXE, kr2_lua))
+        kr2_res = json.loads(run_luajit(KR2_LUA_DLL, KR2_EXE, kr2_lua))
         b_map = {str(t["holder_id"]): t for t in kr2_res["before"]}
         a_map = {str(t["holder_id"]): t for t in kr2_res["after"]}
 
@@ -1033,8 +1031,8 @@ class TestBatch1PythonTacticsAndMCP(unittest.TestCase):
                 self.assertLessEqual(max(im.size), 1024)
 
     def test_session_game_id_directory_isolation_and_tower_inspect_and_new_pause_events(self) -> None:
-        mock1 = _MockBridgeServer()
-        mock3 = _MockBridgeServer()
+        mock1 = MockBridgeServer()
+        mock3 = MockBridgeServer()
         mock1.state["game"] = "kr1"
         mock3.state["game"] = "kr3"
         # Add an unaffordable upgrade with wider range on mock3 tower 30
