@@ -213,6 +213,8 @@ class BlackboxRecorder:
             name = e.get("template_name")
             if not name:
                 continue
+            # A first sighting may be mid-control or in an invulnerable spawn
+            # phase. Keep sampling verified facts even after counting this ID.
             merge_enemy_sighting(self.observed_enemies.setdefault(name, {}), e, wave)
             eid = e.get("id")
             if eid is None or eid in self._seen_enemy_ids:

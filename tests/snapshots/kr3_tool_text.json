@@ -2264,7 +2264,7 @@
       "path": 1,
       "nodes_to_goal": 156,
       "pos": {"x": 978, "y": 615},
-      "stealth": true,
+      "ranged_untargetable": true,
       "immune_to": [
        "true",
        "physical",
@@ -2672,7 +2672,7 @@
       "path": 1,
       "nodes_to_goal": 156,
       "pos": {"x": 978, "y": 615},
-      "stealth": true,
+      "ranged_untargetable": true,
       "immune_to": [
        "true",
        "physical",
@@ -4561,6 +4561,7 @@
       "magic_armor": 0,
       "lives_cost": 1,
       "flying": false,
+      "immunity_verified": true,
       "death_explosion": {"damage_max": 40, "damage_min": 40, "radius": 87.5}
      },
      "enemy_twilight_scourger_banshee": {
@@ -4571,6 +4572,7 @@
       "magic_armor": 0,
       "lives_cost": 0,
       "flying": false,
+      "immunity_verified": true,
       "immune_to": [
        "bleed",
        "disintegrate",
@@ -4597,6 +4599,7 @@
       "magic_armor": 0,
       "lives_cost": 1,
       "flying": false,
+      "immunity_verified": true,
       "dodge": {"chance": 1, "cooldown_sec": 7, "requires_magic": true, "scope": "melee_only"}
      }
     }
@@ -8083,9 +8086,9 @@
       "first_seen_wave": 1,
       "hp_max": 90,
       "flying": true,
+      "immunity_verified": true,
       "death_explosion": {"damage_max": 40, "damage_min": 40, "radius": 87.5},
-      "observed_ranges": {"armor": [0, 0.4], "magic_armor": [0, 0.4], "lives_cost": [1, 20]},
-      "immune_to": ["poison", "stun"]
+      "observed_ranges": {"armor": [0, 0.4], "magic_armor": [0, 0.4], "lives_cost": [1, 20]}
      },
      "enemy_twilight_scourger_banshee": {
       "stats_basis": "observed",
@@ -8095,6 +8098,7 @@
       "magic_armor": 0,
       "lives_cost": 0,
       "flying": false,
+      "immunity_verified": true,
       "immune_to": [
        "bleed",
        "disintegrate",
@@ -8121,6 +8125,7 @@
       "magic_armor": 0,
       "lives_cost": 1,
       "flying": false,
+      "immunity_verified": true,
       "dodge": {"chance": 1, "cooldown_sec": 7, "requires_magic": true, "scope": "melee_only"}
      }
     }
@@ -8537,9 +8542,9 @@
        "first_seen_wave": 1,
        "hp_max": 90,
        "flying": true,
+       "immunity_verified": true,
        "death_explosion": {"damage_max": 40, "damage_min": 40, "radius": 87.5},
-       "observed_ranges": {"armor": [0, 0.4], "magic_armor": [0, 0.4], "lives_cost": [1, 20]},
-       "immune_to": ["poison", "stun"]
+       "observed_ranges": {"armor": [0, 0.4], "magic_armor": [0, 0.4], "lives_cost": [1, 20]}
       },
       "enemy_twilight_scourger_banshee": {
        "stats_basis": "observed",
@@ -8549,6 +8554,7 @@
        "magic_armor": 0,
        "lives_cost": 0,
        "flying": false,
+       "immunity_verified": true,
        "immune_to": [
         "bleed",
         "disintegrate",
@@ -8575,6 +8581,7 @@
        "magic_armor": 0,
        "lives_cost": 1,
        "flying": false,
+       "immunity_verified": true,
        "dodge": {"chance": 1, "cooldown_sec": 7, "requires_magic": true, "scope": "melee_only"}
       }
      },
@@ -11359,9 +11366,9 @@
        "first_seen_wave": 1,
        "hp_max": 90,
        "flying": true,
+       "immunity_verified": true,
        "death_explosion": {"damage_max": 40, "damage_min": 40, "radius": 87.5},
-       "observed_ranges": {"armor": [0, 0.4], "magic_armor": [0, 0.4], "lives_cost": [1, 20]},
-       "immune_to": ["poison", "stun"]
+       "observed_ranges": {"armor": [0, 0.4], "magic_armor": [0, 0.4], "lives_cost": [1, 20]}
       },
       "enemy_twilight_scourger_banshee": {
        "stats_basis": "observed",
@@ -11371,6 +11378,7 @@
        "magic_armor": 0,
        "lives_cost": 0,
        "flying": false,
+       "immunity_verified": true,
        "immune_to": [
         "bleed",
         "disintegrate",
@@ -11397,6 +11405,7 @@
        "magic_armor": 0,
        "lives_cost": 1,
        "flying": false,
+       "immunity_verified": true,
        "dodge": {"chance": 1, "cooldown_sec": 7, "requires_magic": true, "scope": "melee_only"}
       }
      },
@@ -11552,7 +11561,7 @@
        "hp_max": 90,
        "observed_ranges": {"armor": [0, 0.4], "magic_armor": [0, 0.4], "lives_cost": [1, 20]},
        "flying": true,
-       "immune_to": ["poison", "stun"],
+       "immunity_verified": true,
        "death_explosion": {"damage_max": 40, "damage_min": 40, "radius": 87.5}
       },
       "enemy_twilight_scourger_banshee": {
@@ -11563,6 +11572,7 @@
        "magic_armor": 0,
        "lives_cost": 0,
        "flying": false,
+       "immunity_verified": true,
        "immune_to": [
         "bleed",
         "disintegrate",
@@ -11589,6 +11599,7 @@
        "magic_armor": 0,
        "lives_cost": 1,
        "flying": false,
+       "immunity_verified": true,
        "dodge": {"chance": 1, "cooldown_sec": 7, "requires_magic": true, "scope": "melee_only"}
       }
      },
@@ -12363,7 +12374,7 @@
        "hp_max": 90,
        "observed_ranges": {"armor": [0, 0.4], "magic_armor": [0, 0.4], "lives_cost": [1, 20]},
        "flying": true,
-       "immune_to": ["poison", "stun"],
+       "immunity_verified": true,
        "death_explosion": {"damage_max": 40, "damage_min": 40, "radius": 87.5}
       },
       "enemy_twilight_scourger_banshee": {
@@ -12374,6 +12385,7 @@
        "magic_armor": 0,
        "lives_cost": 0,
        "flying": false,
+       "immunity_verified": true,
        "immune_to": [
         "bleed",
         "disintegrate",
@@ -12400,6 +12412,7 @@
        "magic_armor": 0,
        "lives_cost": 1,
        "flying": false,
+       "immunity_verified": true,
        "dodge": {"chance": 1, "cooldown_sec": 7, "requires_magic": true, "scope": "melee_only"}
       }
      },
@@ -12791,7 +12804,7 @@
       "path": 1,
       "nodes_to_goal": 156,
       "pos": {"x": 978, "y": 615},
-      "stealth": true,
+      "ranged_untargetable": true,
       "immune_to": [
        "true",
        "physical",
@@ -13180,7 +13193,7 @@
      "hp_max": 90,
      "observed_ranges": {"armor": [0, 0.4], "magic_armor": [0, 0.4], "lives_cost": [1, 20]},
      "flying": true,
-     "immune_to": ["poison", "stun"],
+     "immunity_verified": true,
      "death_explosion": {"damage_max": 40, "damage_min": 40, "radius": 87.5}
     },
     "enemy_twilight_scourger_banshee": {
@@ -13191,6 +13204,7 @@
      "magic_armor": 0,
      "lives_cost": 0,
      "flying": false,
+     "immunity_verified": true,
      "immune_to": [
       "bleed",
       "disintegrate",
@@ -13217,6 +13231,7 @@
      "magic_armor": 0,
      "lives_cost": 1,
      "flying": false,
+     "immunity_verified": true,
      "dodge": {"chance": 1, "cooldown_sec": 7, "requires_magic": true, "scope": "melee_only"}
     }
    },
@@ -13610,9 +13625,9 @@
       "first_seen_wave": 1,
       "hp_max": 90,
       "flying": true,
+      "immunity_verified": true,
       "death_explosion": {"damage_max": 40, "damage_min": 40, "radius": 87.5},
-      "observed_ranges": {"armor": [0, 0.4], "magic_armor": [0, 0.4], "lives_cost": [1, 20]},
-      "immune_to": ["poison", "stun"]
+      "observed_ranges": {"armor": [0, 0.4], "magic_armor": [0, 0.4], "lives_cost": [1, 20]}
      },
      "enemy_twilight_scourger_banshee": {
       "stats_basis": "observed",
@@ -13622,6 +13637,7 @@
       "magic_armor": 0,
       "lives_cost": 0,
       "flying": false,
+      "immunity_verified": true,
       "immune_to": [
        "bleed",
        "disintegrate",
@@ -13648,6 +13664,7 @@
       "magic_armor": 0,
       "lives_cost": 1,
       "flying": false,
+      "immunity_verified": true,
       "dodge": {"chance": 1, "cooldown_sec": 7, "requires_magic": true, "scope": "melee_only"}
      }
     },
@@ -13907,6 +13924,7 @@
       "life_lost",
       "tower_blocked",
       "tower_destroyed",
+      "next_wave_ready",
       "path_activated"
      ],
      "gold_trigger": null,
@@ -13927,6 +13945,7 @@
       "life_lost",
       "tower_blocked",
       "tower_destroyed",
+      "next_wave_ready",
       "path_activated"
      ],
      "gold_trigger": null,
@@ -13947,6 +13966,7 @@
       "life_lost",
       "tower_blocked",
       "tower_destroyed",
+      "next_wave_ready",
       "path_activated"
      ],
      "gold_trigger": null,
@@ -13967,6 +13987,7 @@
       "life_lost",
       "tower_blocked",
       "tower_destroyed",
+      "next_wave_ready",
       "path_activated"
      ],
      "gold_trigger": null,
@@ -14582,9 +14603,9 @@
       "first_seen_wave": 0,
       "hp_max": 90,
       "flying": true,
+      "immunity_verified": true,
       "death_explosion": {"damage_max": 40, "damage_min": 40, "radius": 87.5},
-      "observed_ranges": {"armor": [0, 0.4], "magic_armor": [0, 0.4], "lives_cost": [1, 20]},
-      "immune_to": ["poison", "stun"]
+      "observed_ranges": {"armor": [0, 0.4], "magic_armor": [0, 0.4], "lives_cost": [1, 20]}
      }
     },
     "observed_waves": {},
@@ -14683,6 +14704,7 @@
       "life_lost",
       "tower_blocked",
       "tower_destroyed",
+      "next_wave_ready",
       "path_activated"
      ],
      "gold_trigger": null,

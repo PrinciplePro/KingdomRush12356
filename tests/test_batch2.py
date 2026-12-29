@@ -345,6 +345,8 @@ assert(bridge.dispatch_request({ id = 20, cmd = "point_tower", params = { holder
 assert(bridge.dispatch_request({ id = 21, cmd = "buy_tower_power", params = { holder_id = "4", power = "ray" } }).ok == true)
 assert(bridge.dispatch_request({ id = 22, cmd = "point_tower", params = { holder_id = "4", x = 500, y = 300 } }).error.code == "ON_COOLDOWN")
 sunray.user_selection.allowed = true
+sunray.powers.ray.changed = nil
+sunray.attacks.list[1].ts = store.tick_ts - sunray.attacks.list[1].cooldown - store.tick_length
 assert(bridge.dispatch_request({ id = 23, cmd = "point_tower", params = { holder_id = "4", x = 100, y = 300 } }).error.code == "INVALID_TARGET_POS")
 local pt_ok = bridge.dispatch_request({ id = 24, cmd = "point_tower", params = { holder_id = "4", x = 500, y = 300 } })
 assert(pt_ok.ok == true and pt_ok.data.settled == true and sunray.user_selection.allowed == false)

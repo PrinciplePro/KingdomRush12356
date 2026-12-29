@@ -7,6 +7,7 @@ from typing import Any
 
 from tactics.common import HEAVY_ARMOR, pick, tower_slot
 from tactics.notes import build_loadout_fingerprint, note_for_loadout
+from tactics.positioning import position_hint
 from tactics.topology import analyze_tower_topology, compute_enemy_clusters
 
 _MODE_NAMES: dict[int, str] = {
@@ -365,7 +366,7 @@ def _threat_digest(e: dict[str, Any]) -> dict[str, Any]:
     sf = e.get("slow_factor")
     if sf is not None and float(sf) < 0.999:
         threat["slow_factor"] = sf
-    for flag in ("is_boss", "is_miniboss", "ranged", "stealth"):
+    for flag in ("is_boss", "is_miniboss", "ranged", "stealth", "ranged_untargetable"):
         if e.get(flag):
             threat[flag] = True
     if e.get("immune_to"):
@@ -450,6 +451,10 @@ def _tower_digest(t: dict[str, Any], tm: dict[str, Any], gold: float, *, any_fir
         for o in t.get("upgrade_options") or []
         if o.get("affordable")
     ]
+    if t.get("manual_target") == "enemy":
+        for option in t.get("power_options") or []:
+            if option["power"] == "ray":
+                entry["sorcerers"] = f"{option['level']}/{option['max_level']}"
     affordable_powers = [
         {"power": o["power"], "level": o.get("level"), "max_level": o.get("max_level"), "price": o.get("price")}
         for o in t.get("power_options") or []
@@ -631,6 +636,7 @@ def summarize_state(
     topology: dict[str, Any] | None = None,
     stage_note: dict[str, Any] | None = None,
     opening_loadout: dict[str, Any] | None = None,
+    actions: list[dict[str, Any]] | None = None,
     max_threats: int = 8,
 ) -> dict[str, Any]:
     """Compress raw bridge `get_state()` JSON into a compact, actionable tactical digest."""
@@ -702,7 +708,10 @@ def summarize_state(
     }
     if state.get("gui_hidden"):
         summary["gui_hidden"] = True
-    if idle_notes:
+    hint = position_hint(state, topo, actions)
+    if hint:
+        summary["position_hint"] = hint
+    elif idle_notes:
         summary["hero_idle_hint"] = _hero_idle_hint(idle_notes, clusters, enemies, towers)
 
     raw_interactables = state.get("interactables")

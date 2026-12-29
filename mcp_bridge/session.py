@@ -69,7 +69,7 @@ PAUSE_EVENTS: dict[str, bool] = {
     "life_lost": True,
     "tower_blocked": True,
     "tower_destroyed": True,
-    "next_wave_ready": False,
+    "next_wave_ready": True,
     "path_activated": True,
     "build_complete": False,
 }
@@ -401,6 +401,7 @@ class TacticalSession:
         except NoteCorruptedError as exc:
             note_error = exc.as_error()
         digest = summarize_state(state, topology=topo, stage_note=note,
+                                 actions=self._recorder.actions if self._recorder else None,
                                  opening_loadout=self._recorder.initial_loadout if self._recorder else None)
         digest["event_seq"] = self._last_event_seq
         digest["new_events"] = new_events

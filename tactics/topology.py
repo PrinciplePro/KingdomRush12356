@@ -178,7 +178,8 @@ def attack_ellipses(towers: list[dict[str, Any]]) -> list[tuple[str, float, floa
         origin = tower.get("fire_origin")
         pos = origin or tower.get("pos") or {}
         radius = float((origin.get("range") if origin else tower.get("attack_range")) or 0)
-        if (radius <= 0 or tower.get("is_holder") or tower.get("blocked") or tower.get("constructing")
+        if (radius <= 0 or tower.get("manual_target") or tower.get("is_holder")
+                or tower.get("blocked") or tower.get("constructing")
                 or pos.get("x") is None or pos.get("y") is None):
             continue
         ro = {} if origin else tower.get("range_offset") or {}
@@ -248,19 +249,21 @@ def analyze_tower_topology(
         cx = float(pos["x"]) + float(ro.get("x") or 0.0)
         cy = float(pos["y"]) + float(ro.get("y") or 0.0)
 
-        atk_range = float(t.get("attack_range") or t.get("rally_range") or default_range)
+        # A manually aimed ray contributes no automatic road or rally coverage.
+        manual = bool(t.get("manual_target"))
+        atk_range = 0.0 if manual else float(t.get("attack_range") or t.get("rally_range") or default_range)
         ral_range = float(t.get("rally_range") or default_rally_range)
         safe_ral_range = ral_range * 0.88
 
         coverage_by_path, cell_path_len, cell_frac_sum, min_dist_to_exit = _walk_covered_road(
-            sampled_paths, cx, cy, atk_range, aspect,
+            {} if manual else sampled_paths, cx, cy, atk_range, aspect,
         )
         # Skip very first/last sample on path to avoid spawn/exit margin rejections
         rally_pool: list[tuple[float, float, float, int]] = [  # (to_exit, x, y, pi)
             (sp["to_exit"], sp["x"], sp["y"], pi)
             for pi, samples in sampled_paths.items()
             for sp in samples[1:-1]
-            if _ellipse_dist(sp["x"], sp["y"], cx, cy, aspect=aspect) <= safe_ral_range
+            if not manual and _ellipse_dist(sp["x"], sp["y"], cx, cy, aspect=aspect) <= safe_ral_range
         ]
 
         covered_paths = sorted(coverage_by_path.keys())
@@ -275,7 +278,7 @@ def analyze_tower_topology(
                 weighted_frac_sum += (fsum / fw) * phys_len
 
         if unique_len <= 0.0:
-            zone = "off_path"
+            zone = "manual" if manual else "off_path"
             avg_frac = None
         else:
             avg_frac = weighted_frac_sum / unique_len

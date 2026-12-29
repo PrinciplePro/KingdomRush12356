@@ -821,6 +821,7 @@
      "id": 20,
      "is_holder": false,
      "level": 1,
+     "manual_target": "enemy",
      "pos": {
       "x": 711,
       "y": 578
@@ -852,7 +853,9 @@
        "menu_action": "tw_point",
        "needs_point": true,
        "place": 8,
-       "ready": true
+       "price": 0,
+       "ready": false,
+       "reason": "TOWER_BUSY"
       }
      ],
      "spent": 0,

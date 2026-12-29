@@ -3436,6 +3436,7 @@
       "magic_armor": 0,
       "lives_cost": 1,
       "flying": true,
+      "immunity_verified": true,
       "immune_to": ["thorn", "unblockable"]
      },
      "enemy_shaman": {
@@ -3445,7 +3446,8 @@
       "armor": 0,
       "magic_armor": 0.85,
       "lives_cost": 1,
-      "flying": false
+      "flying": false,
+      "immunity_verified": true
      },
      "enemy_goblin": {
       "stats_basis": "observed",
@@ -3454,7 +3456,8 @@
       "armor": 0,
       "magic_armor": 0,
       "lives_cost": 1,
-      "flying": false
+      "flying": false,
+      "immunity_verified": true
      }
     }
    }
@@ -6269,7 +6272,8 @@
       "first_seen_wave": 1,
       "hp_max": 90,
       "flying": true,
-      "immune_to": ["poison", "stun", "thorn", "unblockable"],
+      "immunity_verified": true,
+      "immune_to": ["thorn", "unblockable"],
       "observed_ranges": {"armor": [0, 0.4], "magic_armor": [0, 0.4], "lives_cost": [1, 20]}
      },
      "enemy_shaman": {
@@ -6279,7 +6283,8 @@
       "armor": 0,
       "magic_armor": 0.85,
       "lives_cost": 1,
-      "flying": false
+      "flying": false,
+      "immunity_verified": true
      },
      "enemy_goblin": {
       "stats_basis": "observed",
@@ -6288,7 +6293,8 @@
       "armor": 0,
       "magic_armor": 0,
       "lives_cost": 1,
-      "flying": false
+      "flying": false,
+      "immunity_verified": true
      }
     }
    }
@@ -6670,7 +6676,8 @@
        "first_seen_wave": 1,
        "hp_max": 90,
        "flying": true,
-       "immune_to": ["poison", "stun", "thorn", "unblockable"],
+       "immunity_verified": true,
+       "immune_to": ["thorn", "unblockable"],
        "observed_ranges": {"armor": [0, 0.4], "magic_armor": [0, 0.4], "lives_cost": [1, 20]}
       },
       "enemy_shaman": {
@@ -6680,7 +6687,8 @@
        "armor": 0,
        "magic_armor": 0.85,
        "lives_cost": 1,
-       "flying": false
+       "flying": false,
+       "immunity_verified": true
       },
       "enemy_goblin": {
        "stats_basis": "observed",
@@ -6689,7 +6697,8 @@
        "armor": 0,
        "magic_armor": 0,
        "lives_cost": 1,
-       "flying": false
+       "flying": false,
+       "immunity_verified": true
       }
      },
      "observed_waves": {
@@ -9086,7 +9095,8 @@
        "first_seen_wave": 1,
        "hp_max": 90,
        "flying": true,
-       "immune_to": ["poison", "stun", "thorn", "unblockable"],
+       "immunity_verified": true,
+       "immune_to": ["thorn", "unblockable"],
        "observed_ranges": {"armor": [0, 0.4], "magic_armor": [0, 0.4], "lives_cost": [1, 20]}
       },
       "enemy_shaman": {
@@ -9096,7 +9106,8 @@
        "armor": 0,
        "magic_armor": 0.85,
        "lives_cost": 1,
-       "flying": false
+       "flying": false,
+       "immunity_verified": true
       },
       "enemy_goblin": {
        "stats_basis": "observed",
@@ -9105,7 +9116,8 @@
        "armor": 0,
        "magic_armor": 0,
        "lives_cost": 1,
-       "flying": false
+       "flying": false,
+       "immunity_verified": true
       }
      },
      "observed_waves": {
@@ -9234,7 +9246,8 @@
        "hp_max": 90,
        "observed_ranges": {"armor": [0, 0.4], "magic_armor": [0, 0.4], "lives_cost": [1, 20]},
        "flying": true,
-       "immune_to": ["poison", "stun", "thorn", "unblockable"]
+       "immunity_verified": true,
+       "immune_to": ["thorn", "unblockable"]
       },
       "enemy_shaman": {
        "stats_basis": "observed",
@@ -9243,7 +9256,8 @@
        "armor": 0,
        "magic_armor": 0.85,
        "lives_cost": 1,
-       "flying": false
+       "flying": false,
+       "immunity_verified": true
       },
       "enemy_goblin": {
        "stats_basis": "observed",
@@ -9252,7 +9266,8 @@
        "armor": 0,
        "magic_armor": 0,
        "lives_cost": 1,
-       "flying": false
+       "flying": false,
+       "immunity_verified": true
       }
      },
      "observed_waves": {
@@ -9921,7 +9936,8 @@
        "hp_max": 90,
        "observed_ranges": {"armor": [0, 0.4], "magic_armor": [0, 0.4], "lives_cost": [1, 20]},
        "flying": true,
-       "immune_to": ["poison", "stun", "thorn", "unblockable"]
+       "immunity_verified": true,
+       "immune_to": ["thorn", "unblockable"]
       },
       "enemy_shaman": {
        "stats_basis": "observed",
@@ -9930,7 +9946,8 @@
        "armor": 0,
        "magic_armor": 0.85,
        "lives_cost": 1,
-       "flying": false
+       "flying": false,
+       "immunity_verified": true
       },
       "enemy_goblin": {
        "stats_basis": "observed",
@@ -9939,7 +9956,8 @@
        "armor": 0,
        "magic_armor": 0,
        "lives_cost": 1,
-       "flying": false
+       "flying": false,
+       "immunity_verified": true
       }
      },
      "observed_waves": {
@@ -10640,7 +10658,8 @@
      "hp_max": 90,
      "observed_ranges": {"armor": [0, 0.4], "magic_armor": [0, 0.4], "lives_cost": [1, 20]},
      "flying": true,
-     "immune_to": ["poison", "stun", "thorn", "unblockable"]
+     "immunity_verified": true,
+     "immune_to": ["thorn", "unblockable"]
     },
     "enemy_shaman": {
      "stats_basis": "observed",
@@ -10649,7 +10668,8 @@
      "armor": 0,
      "magic_armor": 0.85,
      "lives_cost": 1,
-     "flying": false
+     "flying": false,
+     "immunity_verified": true
     },
     "enemy_goblin": {
      "stats_basis": "observed",
@@ -10658,7 +10678,8 @@
      "armor": 0,
      "magic_armor": 0,
      "lives_cost": 1,
-     "flying": false
+     "flying": false,
+     "immunity_verified": true
     }
    },
    "observed_waves": {
@@ -10995,7 +11016,8 @@
       "first_seen_wave": 1,
       "hp_max": 90,
       "flying": true,
-      "immune_to": ["poison", "stun", "thorn", "unblockable"],
+      "immunity_verified": true,
+      "immune_to": ["thorn", "unblockable"],
       "observed_ranges": {"armor": [0, 0.4], "magic_armor": [0, 0.4], "lives_cost": [1, 20]}
      },
      "enemy_shaman": {
@@ -11005,7 +11027,8 @@
       "armor": 0,
       "magic_armor": 0.85,
       "lives_cost": 1,
-      "flying": false
+      "flying": false,
+      "immunity_verified": true
      },
      "enemy_goblin": {
       "stats_basis": "observed",
@@ -11014,7 +11037,8 @@
       "armor": 0,
       "magic_armor": 0,
       "lives_cost": 1,
-      "flying": false
+      "flying": false,
+      "immunity_verified": true
      }
     },
     "observed_waves": {
@@ -11267,6 +11291,7 @@
       "life_lost",
       "tower_blocked",
       "tower_destroyed",
+      "next_wave_ready",
       "path_activated"
      ],
      "gold_trigger": null,
@@ -11287,6 +11312,7 @@
       "life_lost",
       "tower_blocked",
       "tower_destroyed",
+      "next_wave_ready",
       "path_activated"
      ],
      "gold_trigger": null,
@@ -11307,6 +11333,7 @@
       "life_lost",
       "tower_blocked",
       "tower_destroyed",
+      "next_wave_ready",
       "path_activated"
      ],
      "gold_trigger": null,
@@ -11327,6 +11354,7 @@
       "life_lost",
       "tower_blocked",
       "tower_destroyed",
+      "next_wave_ready",
       "path_activated"
      ],
      "gold_trigger": null,
@@ -11980,7 +12008,8 @@
       "first_seen_wave": 0,
       "hp_max": 90,
       "flying": true,
-      "immune_to": ["poison", "stun", "thorn", "unblockable"],
+      "immunity_verified": true,
+      "immune_to": ["thorn", "unblockable"],
       "observed_ranges": {"armor": [0, 0.4], "magic_armor": [0, 0.4], "lives_cost": [1, 20]}
      }
     },
@@ -12069,6 +12098,7 @@
       "life_lost",
       "tower_blocked",
       "tower_destroyed",
+      "next_wave_ready",
       "path_activated"
      ],
      "gold_trigger": null,

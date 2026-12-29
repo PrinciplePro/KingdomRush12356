@@ -49,7 +49,7 @@
   "life_lost": true,
   "max_run_seconds": 0,
   "new_enemy_type": true,
-  "next_wave_ready": false,
+  "next_wave_ready": true,
   "path_activated": true,
   "tower_blocked": true,
   "tower_destroyed": true,
@@ -155,6 +155,7 @@
    "immune_to": [
     "unblockable"
    ],
+   "immunity_verified": true,
    "lives_cost": 5,
    "magic_armor": 0,
    "node_index": 60,
@@ -176,19 +177,6 @@
    "hp": 1000,
    "hp_max": 1000,
    "id": 23,
-   "immune_to": [
-    "unblockable",
-    "instakill",
-    "poison",
-    "polymorph",
-    "stun",
-    "teleport",
-    "freeze",
-    "twister",
-    "drill",
-    "bleed",
-    "disintegrate"
-   ],
    "lives_cost": 1,
    "magic_armor": 0,
    "node_index": 40,
@@ -199,8 +187,8 @@
     "y": 200
    },
    "progress": 0.18,
+   "ranged_untargetable": true,
    "speed": 38.4,
-   "stealth": true,
    "subpath_index": 1,
    "template_name": "enemy_umbra_piece"
   },
@@ -215,6 +203,7 @@
    "hp": 35,
    "hp_max": 35,
    "id": 22,
+   "immunity_verified": true,
    "lives_cost": 1,
    "magic_armor": 0,
    "node_index": 20,

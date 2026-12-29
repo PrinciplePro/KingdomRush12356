@@ -71,6 +71,9 @@ def create_server(
             "rally covered_by tower IDs, exit_fallback, special_holder (inspect tower for costs), "
             "abilities, tactical interactables, special mode caps/locked_towers/hero_enabled, "
             "gui_hidden, notification_open, and incremental events). "
+            "Consider position_hint.order only at existing stops. idle_xp suggests a covered attack position. "
+            "ranged_pressure suggests pulling back after a hit in an active shooter's range. Source unconfirmed. "
+            "Protect the lane first and reassess at the next normal stop. "
             "Set include_map=True to also return a native 2D tactical overlay image (<=1024px) saved per game_id."
         ),
     )
@@ -153,9 +156,11 @@ def create_server(
         description=(
             "Slot 3 only. Configure auto-pause triggers (pause_on supports wave_start, new_enemy_type, leak_danger, hero_died, "
             "hero_ready, hero_level_up, life_lost, tower_blocked, tower_destroyed, next_wave_ready, path_activated, "
-            "build_complete; default includes hero_ready; leak_danger "
-            "supports two-tier warning/critical thresholds via leak_danger_nodes / leak_critical_nodes / leak_critical_eta), "
-            "unpause battle to advance up to max_seconds of simulation time, and block until a trigger, battle outcome, "
+            "build_complete). All default on except hero_level_up and build_complete. Explicit pause_on replaces defaults. "
+            "next_wave_ready stops once per skull flag after wave 1 starts. Check the preview and call early if safe "
+            "and clear, or let threats thin out. Avoid short polling for flags or position_hint. leak_danger "
+            "supports two-tier warning/critical thresholds via leak_danger_nodes / leak_critical_nodes / leak_critical_eta. "
+            "Unpause battle to advance up to max_seconds of simulation time, and block until a trigger, battle outcome, "
             "cutscene end, or popup occurs. Returns the fresh observe digest, incremental events, stop_reason, and attribution."
         ),
     )

@@ -205,7 +205,7 @@ return _REAL_JSON.encode({state=call("get_state"),events=call("get_events"),card
                     self.assertEqual(cards["tower_bastion_holder"]["attack"]["payload"]["tick_sec"], 0.2)
 
     def test_enemies_only_this_run_even_outside_top_eight(self):
-        for gid, bit in zip(GAMES, ("thorn", "twister", "raggify")):
+        for gid in GAMES:
             with self.subTest(gid=gid):
                 data = native(gid, """
 level_paths(2)
@@ -241,8 +241,14 @@ return _REAL_JSON.encode({state=st,events=call("get_events"),empty=empty,names=n
                 session._client.get_state.assert_called_with(allow_wave_peek=False)
                 self.assertEqual(set(seen), set(data["names"]))
                 self.assertEqual(seen[immune]["first_seen_wave"], 4)
-                self.assertEqual(set(seen[immune]["immune_to"]) & {"thorn", "twister", "raggify"}, {bit})
-                self.assertIn("unblockable", seen[immune]["immune_to"])
+                if gid == "kr2":
+                    # The piece still has its all-banned spawn mask.
+                    self.assertNotIn("immune_to", seen[immune])
+                    self.assertNotIn("immunity_verified", seen[immune])
+                else:
+                    tag = "thorn" if gid == "kr1" else "raggify"
+                    self.assertEqual(set(seen[immune]["immune_to"]) & {"thorn", "twister", "raggify"}, {tag})
+                    self.assertIn("unblockable", seen[immune]["immune_to"])
                 self.assertEqual(seen[dodge]["dodge"]["scope"], "melee_only")
                 if gid != "kr3":
                     self.assertEqual(seen[dodge]["dodge"]["chance"], 0.3)

@@ -235,7 +235,7 @@ local store = {{
 }}
 
 -- Build entities: empty holder, archer_1, barrack_1 (2 alive, 1 dead), druid (nature lvl 0),
--- enemies: normal, slowed (max_speed already halved to 30), blocked, stunned, boss+ranged+stealth+immune
+-- enemies: normal, slowed (max_speed already halved to 30), blocked, stunned, boss with unverified masks
 store.entities[1] = {{
     id = 1, template_name = "tower_holder", pos = {{ x = 100, y = 360 }},
     tower = {{ type = "holder", level = 0, holder_id = "1", spent = 0, can_be_sold = false }},
@@ -598,8 +598,10 @@ return _REAL_JSON.encode(out)
         e_boss = enemies_w0[905]
         self.assertTrue(e_boss["is_boss"])
         self.assertTrue(e_boss["ranged"])
-        self.assertTrue(e_boss["stealth"])
-        self.assertCountEqual(e_boss["immune_to"], ["instakill", "poison", "stun"])
+        # No native template or active stealth evidence in this synthetic store.
+        self.assertTrue(e_boss["ranged_untargetable"])
+        self.assertNotIn("stealth", e_boss)
+        self.assertNotIn("immune_to", e_boss)
 
         # 5. Auto-pause edge triggers & two-tier leak_danger
         self.assertFalse(data["wave0_ready_paused"])

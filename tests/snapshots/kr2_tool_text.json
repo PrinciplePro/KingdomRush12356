@@ -2952,20 +2952,7 @@
       "path": 1,
       "nodes_to_goal": 174,
       "pos": {"x": 869, "y": 200},
-      "stealth": true,
-      "immune_to": [
-       "unblockable",
-       "instakill",
-       "poison",
-       "polymorph",
-       "stun",
-       "teleport",
-       "freeze",
-       "twister",
-       "drill",
-       "bleed",
-       "disintegrate"
-      ]
+      "ranged_untargetable": true
      },
      {
       "id": 22,
@@ -3403,20 +3390,7 @@
       "path": 1,
       "nodes_to_goal": 174,
       "pos": {"x": 869, "y": 200},
-      "stealth": true,
-      "immune_to": [
-       "unblockable",
-       "instakill",
-       "poison",
-       "polymorph",
-       "stun",
-       "teleport",
-       "freeze",
-       "twister",
-       "drill",
-       "bleed",
-       "disintegrate"
-      ]
+      "ranged_untargetable": true
      },
      {
       "id": 22,
@@ -6008,6 +5982,7 @@
       "magic_armor": 0,
       "lives_cost": 5,
       "flying": true,
+      "immunity_verified": true,
       "immune_to": ["unblockable"],
       "death_spawn_count": 5
      },
@@ -6018,20 +5993,7 @@
       "armor": 0,
       "magic_armor": 0,
       "lives_cost": 1,
-      "flying": false,
-      "immune_to": [
-       "bleed",
-       "disintegrate",
-       "drill",
-       "freeze",
-       "instakill",
-       "poison",
-       "polymorph",
-       "stun",
-       "teleport",
-       "twister",
-       "unblockable"
-      ]
+      "flying": false
      },
      "enemy_desert_wolf_small": {
       "stats_basis": "observed",
@@ -6041,6 +6003,7 @@
       "magic_armor": 0,
       "lives_cost": 1,
       "flying": false,
+      "immunity_verified": true,
       "dodge": {"chance": 0.3, "scope": "melee_only"}
      }
     }
@@ -10408,7 +10371,8 @@
       "first_seen_wave": 1,
       "hp_max": 400,
       "flying": true,
-      "immune_to": ["poison", "stun", "unblockable"],
+      "immunity_verified": true,
+      "immune_to": ["unblockable"],
       "death_spawn_count": 5,
       "observed_ranges": {"armor": [0, 0.4], "magic_armor": [0, 0.4], "lives_cost": [5, 20]}
      },
@@ -10419,20 +10383,7 @@
       "armor": 0,
       "magic_armor": 0,
       "lives_cost": 1,
-      "flying": false,
-      "immune_to": [
-       "bleed",
-       "disintegrate",
-       "drill",
-       "freeze",
-       "instakill",
-       "poison",
-       "polymorph",
-       "stun",
-       "teleport",
-       "twister",
-       "unblockable"
-      ]
+      "flying": false
      },
      "enemy_desert_wolf_small": {
       "stats_basis": "observed",
@@ -10442,6 +10393,7 @@
       "magic_armor": 0,
       "lives_cost": 1,
       "flying": false,
+      "immunity_verified": true,
       "dodge": {"chance": 0.3, "scope": "melee_only"}
      }
     }
@@ -10820,7 +10772,8 @@
        "first_seen_wave": 1,
        "hp_max": 400,
        "flying": true,
-       "immune_to": ["poison", "stun", "unblockable"],
+       "immunity_verified": true,
+       "immune_to": ["unblockable"],
        "death_spawn_count": 5,
        "observed_ranges": {"armor": [0, 0.4], "magic_armor": [0, 0.4], "lives_cost": [5, 20]}
       },
@@ -10831,20 +10784,7 @@
        "armor": 0,
        "magic_armor": 0,
        "lives_cost": 1,
-       "flying": false,
-       "immune_to": [
-        "bleed",
-        "disintegrate",
-        "drill",
-        "freeze",
-        "instakill",
-        "poison",
-        "polymorph",
-        "stun",
-        "teleport",
-        "twister",
-        "unblockable"
-       ]
+       "flying": false
       },
       "enemy_desert_wolf_small": {
        "stats_basis": "observed",
@@ -10854,6 +10794,7 @@
        "magic_armor": 0,
        "lives_cost": 1,
        "flying": false,
+       "immunity_verified": true,
        "dodge": {"chance": 0.3, "scope": "melee_only"}
       }
      },
@@ -13860,7 +13801,8 @@
        "first_seen_wave": 1,
        "hp_max": 400,
        "flying": true,
-       "immune_to": ["poison", "stun", "unblockable"],
+       "immunity_verified": true,
+       "immune_to": ["unblockable"],
        "death_spawn_count": 5,
        "observed_ranges": {"armor": [0, 0.4], "magic_armor": [0, 0.4], "lives_cost": [5, 20]}
       },
@@ -13871,20 +13813,7 @@
        "armor": 0,
        "magic_armor": 0,
        "lives_cost": 1,
-       "flying": false,
-       "immune_to": [
-        "bleed",
-        "disintegrate",
-        "drill",
-        "freeze",
-        "instakill",
-        "poison",
-        "polymorph",
-        "stun",
-        "teleport",
-        "twister",
-        "unblockable"
-       ]
+       "flying": false
       },
       "enemy_desert_wolf_small": {
        "stats_basis": "observed",
@@ -13894,6 +13823,7 @@
        "magic_armor": 0,
        "lives_cost": 1,
        "flying": false,
+       "immunity_verified": true,
        "dodge": {"chance": 0.3, "scope": "melee_only"}
       }
      },
@@ -14034,7 +13964,8 @@
        "hp_max": 400,
        "observed_ranges": {"armor": [0, 0.4], "magic_armor": [0, 0.4], "lives_cost": [5, 20]},
        "flying": true,
-       "immune_to": ["poison", "stun", "unblockable"],
+       "immunity_verified": true,
+       "immune_to": ["unblockable"],
        "death_spawn_count": 5
       },
       "enemy_umbra_piece": {
@@ -14044,20 +13975,7 @@
        "armor": 0,
        "magic_armor": 0,
        "lives_cost": 1,
-       "flying": false,
-       "immune_to": [
-        "bleed",
-        "disintegrate",
-        "drill",
-        "freeze",
-        "instakill",
-        "poison",
-        "polymorph",
-        "stun",
-        "teleport",
-        "twister",
-        "unblockable"
-       ]
+       "flying": false
       },
       "enemy_desert_wolf_small": {
        "stats_basis": "observed",
@@ -14067,6 +13985,7 @@
        "magic_armor": 0,
        "lives_cost": 1,
        "flying": false,
+       "immunity_verified": true,
        "dodge": {"chance": 0.3, "scope": "melee_only"}
       }
      },
@@ -14894,7 +14813,8 @@
        "hp_max": 400,
        "observed_ranges": {"armor": [0, 0.4], "magic_armor": [0, 0.4], "lives_cost": [5, 20]},
        "flying": true,
-       "immune_to": ["poison", "stun", "unblockable"],
+       "immunity_verified": true,
+       "immune_to": ["unblockable"],
        "death_spawn_count": 5
       },
       "enemy_umbra_piece": {
@@ -14904,20 +14824,7 @@
        "armor": 0,
        "magic_armor": 0,
        "lives_cost": 1,
-       "flying": false,
-       "immune_to": [
-        "bleed",
-        "disintegrate",
-        "drill",
-        "freeze",
-        "instakill",
-        "poison",
-        "polymorph",
-        "stun",
-        "teleport",
-        "twister",
-        "unblockable"
-       ]
+       "flying": false
       },
       "enemy_desert_wolf_small": {
        "stats_basis": "observed",
@@ -14927,6 +14834,7 @@
        "magic_armor": 0,
        "lives_cost": 1,
        "flying": false,
+       "immunity_verified": true,
        "dodge": {"chance": 0.3, "scope": "melee_only"}
       }
      },
@@ -15265,20 +15173,7 @@
       "path": 1,
       "nodes_to_goal": 174,
       "pos": {"x": 869, "y": 200},
-      "stealth": true,
-      "immune_to": [
-       "unblockable",
-       "instakill",
-       "poison",
-       "polymorph",
-       "stun",
-       "teleport",
-       "freeze",
-       "twister",
-       "drill",
-       "bleed",
-       "disintegrate"
-      ]
+      "ranged_untargetable": true
      },
      {
       "id": 22,
@@ -15728,7 +15623,8 @@
      "hp_max": 400,
      "observed_ranges": {"armor": [0, 0.4], "magic_armor": [0, 0.4], "lives_cost": [5, 20]},
      "flying": true,
-     "immune_to": ["poison", "stun", "unblockable"],
+     "immunity_verified": true,
+     "immune_to": ["unblockable"],
      "death_spawn_count": 5
     },
     "enemy_umbra_piece": {
@@ -15738,20 +15634,7 @@
      "armor": 0,
      "magic_armor": 0,
      "lives_cost": 1,
-     "flying": false,
-     "immune_to": [
-      "bleed",
-      "disintegrate",
-      "drill",
-      "freeze",
-      "instakill",
-      "poison",
-      "polymorph",
-      "stun",
-      "teleport",
-      "twister",
-      "unblockable"
-     ]
+     "flying": false
     },
     "enemy_desert_wolf_small": {
      "stats_basis": "observed",
@@ -15761,6 +15644,7 @@
      "magic_armor": 0,
      "lives_cost": 1,
      "flying": false,
+     "immunity_verified": true,
      "dodge": {"chance": 0.3, "scope": "melee_only"}
     }
    },
@@ -16120,7 +16004,8 @@
       "first_seen_wave": 1,
       "hp_max": 400,
       "flying": true,
-      "immune_to": ["poison", "stun", "unblockable"],
+      "immunity_verified": true,
+      "immune_to": ["unblockable"],
       "death_spawn_count": 5,
       "observed_ranges": {"armor": [0, 0.4], "magic_armor": [0, 0.4], "lives_cost": [5, 20]}
      },
@@ -16131,20 +16016,7 @@
       "armor": 0,
       "magic_armor": 0,
       "lives_cost": 1,
-      "flying": false,
-      "immune_to": [
-       "bleed",
-       "disintegrate",
-       "drill",
-       "freeze",
-       "instakill",
-       "poison",
-       "polymorph",
-       "stun",
-       "teleport",
-       "twister",
-       "unblockable"
-      ]
+      "flying": false
      },
      "enemy_desert_wolf_small": {
       "stats_basis": "observed",
@@ -16154,6 +16026,7 @@
       "magic_armor": 0,
       "lives_cost": 1,
       "flying": false,
+      "immunity_verified": true,
       "dodge": {"chance": 0.3, "scope": "melee_only"}
      }
     },
@@ -16418,6 +16291,7 @@
       "life_lost",
       "tower_blocked",
       "tower_destroyed",
+      "next_wave_ready",
       "path_activated"
      ],
      "gold_trigger": null,
@@ -16438,6 +16312,7 @@
       "life_lost",
       "tower_blocked",
       "tower_destroyed",
+      "next_wave_ready",
       "path_activated"
      ],
      "gold_trigger": null,
@@ -16458,6 +16333,7 @@
       "life_lost",
       "tower_blocked",
       "tower_destroyed",
+      "next_wave_ready",
       "path_activated"
      ],
      "gold_trigger": null,
@@ -16478,6 +16354,7 @@
       "life_lost",
       "tower_blocked",
       "tower_destroyed",
+      "next_wave_ready",
       "path_activated"
      ],
      "gold_trigger": null,
@@ -17131,7 +17008,8 @@
       "first_seen_wave": 0,
       "hp_max": 400,
       "flying": true,
-      "immune_to": ["poison", "stun", "unblockable"],
+      "immunity_verified": true,
+      "immune_to": ["unblockable"],
       "death_spawn_count": 5,
       "observed_ranges": {"armor": [0, 0.4], "magic_armor": [0, 0.4], "lives_cost": [5, 20]}
      }
@@ -17228,6 +17106,7 @@
       "life_lost",
       "tower_blocked",
       "tower_destroyed",
+      "next_wave_ready",
       "path_activated"
      ],
      "gold_trigger": null,

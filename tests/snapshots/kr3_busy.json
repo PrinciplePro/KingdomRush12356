@@ -49,7 +49,7 @@
   "life_lost": true,
   "max_run_seconds": 0,
   "new_enemy_type": true,
-  "next_wave_ready": false,
+  "next_wave_ready": true,
   "path_activated": true,
   "tower_blocked": true,
   "tower_destroyed": true,
@@ -155,6 +155,7 @@
    "hp": 90,
    "hp_max": 90,
    "id": 19,
+   "immunity_verified": true,
    "lives_cost": 1,
    "magic_armor": 0,
    "node_index": 60,
@@ -192,6 +193,7 @@
     "raggify",
     "bleed"
    ],
+   "immunity_verified": true,
    "lives_cost": 0,
    "magic_armor": 0,
    "node_index": 40,
@@ -202,8 +204,8 @@
     "y": 615
    },
    "progress": 0.09,
+   "ranged_untargetable": true,
    "speed": 180,
-   "stealth": true,
    "subpath_index": 1,
    "template_name": "enemy_twilight_scourger_banshee"
   },
@@ -220,6 +222,7 @@
    "hp": 325,
    "hp_max": 325,
    "id": 17,
+   "immunity_verified": true,
    "lives_cost": 1,
    "magic_armor": 0,
    "node_index": 20,
@@ -231,6 +234,7 @@
    },
    "progress": -0.02,
    "ranged": true,
+   "ranged_range": 125,
    "speed": 45,
    "subpath_index": 1,
    "template_name": "enemy_twilight_elf_harasser"
@@ -250,6 +254,7 @@
     "melee_dmg_avg": 10,
     "move_speed": 75,
     "ranged_dmg_avg": 10,
+    "ranged_min_range": 67.5,
     "ranged_range": 215,
     "respawn_sec": 15
    },

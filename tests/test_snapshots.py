@@ -147,6 +147,7 @@ if special.aim then
     step("point_tower", {holder_id=special.aim, x=road[60].x, y=road[60].y}, "not charged")
     local t = at(special.aim)
     if t.powers and t.powers.ray then t.powers.ray.level = 1 end
+    t.attacks.list[1].ts = store.tick_ts - t.attacks.list[1].cooldown - store.tick_length
     t.user_selection.allowed = true
     step("point_tower", {holder_id=special.aim, x=road[40].x, y=road[40].y}, "on an enemy")
 end

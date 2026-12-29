@@ -891,7 +891,7 @@
       "wave": 1
      }
     },
-    "message": "Tower point attack is not charged yet (user_selection.allowed ~= true)"
+    "message": "Tower point attack is not charged yet"
    },
    "ok": false
   }
@@ -965,7 +965,8 @@
        "menu_action": "tw_point",
        "needs_point": true,
        "place": 8,
-       "ready": true
+       "ready": false,
+       "reason": "TOWER_BUSY"
       }
      ],
      "spent": 0,

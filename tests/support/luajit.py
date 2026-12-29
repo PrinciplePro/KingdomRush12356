@@ -244,6 +244,32 @@ local function level_paths(idx)
 end
 """
 
+ENEMY_ON_PATH = """
+local function enemy(name,ni)
+    local e=spawn(name)
+    e.nav_path.pi,e.nav_path.spi,e.nav_path.ni=1,1,ni
+    e.pos=P.paths[1][1][ni]
+    if type(e.health.hp_max)=="table" then e.health.hp_max=e.health.hp_max[store.level_difficulty] end
+    e.health.hp=e.health.hp_max
+    return e
+end
+"""
+
+# Drive native animation waits without a window or a renderer.
+SPRITE_FRAMES = """
+local A=require("klove.animation_db")
+A.tick_length=store.tick_length
+A:load()
+local function frames(e,group)
+    for _,s in ipairs(e.render.sprites) do
+        if s.prefix and s.name and (not group or s.group==group) then
+            local _,runs,f=A:fn(s.prefix.."_"..s.name,store.tick_ts-s.ts+(s.time_offset or 0),s.loop,s.fps)
+            s.runs,s.frame_idx=runs,f
+        end
+    end
+end
+"""
+
 L02_ROSTER = """
 level_paths(2)
 local level = require("data.levels.level02_" .. (KR_GAME=="kr2" and "loc" or "data"))

@@ -47,7 +47,7 @@
   "life_lost": true,
   "max_run_seconds": 0,
   "new_enemy_type": true,
-  "next_wave_ready": false,
+  "next_wave_ready": true,
   "path_activated": true,
   "tower_blocked": true,
   "tower_destroyed": true,

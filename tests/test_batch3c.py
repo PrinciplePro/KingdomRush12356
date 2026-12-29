@@ -238,7 +238,7 @@ class Batch3C(unittest.TestCase):
         seen = updated["observed_enemies"]["runner"]
         self.assertEqual(seen["observed_ranges"], {"hp_max": [80, 160], "armor": [0.1, 0.7], "magic_armor": [0, 0.3]})
         self.assertTrue(set(seen).isdisjoint({"hp_max", "armor", "magic_armor"}))
-        self.assertEqual(seen["immune_to"], ["poison", "stun"])
+        self.assertNotIn("immune_to", seen)  # unverified reports cannot establish immunities
         for k in ("flying", "lives_cost", "dodge", "death_explosion", "death_spawn_count"):
             self.assertEqual(seen[k], base[k])
 

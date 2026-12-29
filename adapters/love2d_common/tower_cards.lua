@@ -414,7 +414,32 @@ local function describe(db, menus, msg, e, repair)
 	return card
 end
 
-function Cards.reader(E, menus, msg, holder_id)
+-- Enemies are already ordered by distance in path nodes, then ID. Validate
+-- the exact coordinates we return against both native selections. KR1's
+-- click callback filters targets more strictly than the firing coroutine.
+local MAX_AIM_POINTS = 5
+local function aim_points(tower, store, enemies)
+	local us = tower.user_selection
+	local U = require("utils")
+	local points = {}
+	local function enemy(e) return e.enemy end
+	for _, row in ipairs(enemies) do
+		local e = store.entities[row.id]
+		local rect = e.ui and e.ui.click_rect
+		if e.pos and rect and e.ui.can_click then
+			local x = e.pos.x + rect.pos.x + rect.size.x / 2
+			local y = e.pos.y + rect.pos.y + rect.size.y / 2
+			if us.can_select_point_fn(tower, x, y, store) == e
+				and U.find_entity_at_pos(store.entities, x, y, enemy) == e then
+				points[#points+1] = {id=e.id, x=x, y=y}
+				if #points == MAX_AIM_POINTS then break end
+			end
+		end
+	end
+	return points
+end
+
+function Cards.reader(E, menus, msg, holder_id, store, enemies)
 	local db = E.entities
 	-- Once repaired the original holder is gone. Recover the nominal cost
 	-- from its menu edge, without counting later purchases in tower.spent.
@@ -435,6 +460,14 @@ function Cards.reader(E, menus, msg, holder_id)
 			and tostring(tower.id) ~= tostring(holder_id) then return end
 		if not tower.is_holder and not tower.constructing then
 			tower.card = describe(db, menus, msg, e, repair_costs[e.template_name])
+			if tower.manual_target == "enemy" then
+				tower.card.range = nil  -- Manual ray range lives on powers.ray.stats.
+				for _, option in ipairs(tower.special_options) do
+					if option.action == "point_tower" and option.ready then
+						tower.aim_points = aim_points(e, store, enemies)
+					end
+				end
+			end
 		end
 		-- Reuse the filtered options. Never enumerate locked branches.
 		for _, options in ipairs({tower.build_options, tower.upgrade_options}) do

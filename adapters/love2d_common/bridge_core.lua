@@ -12,7 +12,7 @@ local bit = require("bit")
 
 local BRIDGE_HOST = "127.0.0.1"
 local BRIDGE_PORT = 18770
-local BRIDGE_VERSION = "0.8.0-batch3b"
+local BRIDGE_VERSION = "0.9.0"
 local MAX_LINE_BYTES = 65536
 local MAX_CLIENTS = 4
 local MAX_COMMANDS_PER_FRAME = 16
@@ -122,7 +122,7 @@ function BridgeCore.create(config)
 			life_lost = true, -- triggers immediately on any life drop (including multi-life Boss)
 			tower_blocked = true, -- edge-triggered when any built tower gets blocked (0 -> >0 or new blocker)
 			tower_destroyed = true, -- triggers immediately when a Boss destroys a tower (never on player sell)
-			next_wave_ready = false, -- edge-triggered once per wave (>1) when skull flag appears
+			next_wave_ready = true, -- edge-triggered once per wave (>1) when skull flag appears
 			path_activated = true, -- edge-triggered when an inactive path activates mid-battle
 			build_complete = false, -- edge-triggered when build_animation finishes into a tower
 		},
@@ -843,6 +843,44 @@ function BridgeCore.create(config)
 		return us.new_pos ~= nil or (us.ignore_point == true and us.arg ~= nil)
 	end
 
+	-- Shared by tw_point observation, execution and receipts. Both native
+	-- coroutines consume new_pos and reset ts before they clear allowed.
+	local function point_status(e, now)
+		local us = e.user_selection
+		local ray = e.powers and e.powers.ray
+		local atk = e.attacks and e.attacks.list and e.attacks.list[1]
+		local total = atk and finite_num(atk.cooldown)
+		local ts = atk and finite_num(atk.ts)
+		local remaining = total and ts and total - (now - ts)
+		local reason
+		if e.tower.blocked then
+			reason = "TOWER_BLOCKED"
+		elseif not us or (e.tower.type == "sunray" and type(us.can_select_point_fn) ~= "function") then
+			reason = "ACTION_UNAVAILABLE"
+		elseif ray and (finite_num(ray.level) or 0) <= 0 then
+			reason = "POWER_LOCKED"
+		elseif us.new_pos ~= nil then
+			reason = "TOWER_BUSY"
+		elseif us.allowed ~= true or (remaining and remaining > 0) then
+			reason = "ON_COOLDOWN"
+		elseif e.tower.type == "sunray" then
+			-- KR1 game_scripts:942-972. Upgrading an already charged ray
+			-- retains allowed through the reset tick and ready_start animation.
+			-- The reset tick has exactly zero remaining, up to roundoff.
+			if (ray and ray.changed) or (remaining and remaining >= -1e-8) then
+				reason = "ON_COOLDOWN"
+			else
+				for _, sprite in ipairs(e.render and e.render.sprites or {}) do
+					if sprite.group == "tower" and sprite.name == "ready_start" then
+						reason = "ON_COOLDOWN"
+						break
+					end
+				end
+			end
+		end
+		return reason, total, remaining
+	end
+
 	local function serialize_tower(e, store, blockers_by_tower)
 		local tower_menus = safe_require("data.tower_menus_data")
 		local entity_db = safe_require("entity_db")
@@ -1012,26 +1050,7 @@ function BridgeCore.create(config)
 						elseif act == "tw_point" then
 							local us = type(e.user_selection) == "table" and e.user_selection or nil
 							local needs_point = not (us ~= nil and us.ignore_point == true)
-							local atk = (type(e.attacks) == "table" and type(e.attacks.list) == "table")
-								and e.attacks.list[1] or nil
-							local cd_total = (type(atk) == "table") and finite_num(atk.cooldown) or nil
-							local cd_rem = nil
-							if cd_total ~= nil and cd_total > 0 and type(atk) == "table" then
-								local ts = finite_num(atk.ts)
-								if ts ~= nil then
-									cd_rem = math.max(0, cd_total - (now_ts - ts))
-								end
-							end
-							local ray_locked = (type(e.powers) == "table" and type(e.powers.ray) == "table"
-								and (finite_num(e.powers.ray.level) or 0) <= 0)
-							local reason = nil
-							if tower_is_blocked then
-								reason = "TOWER_BLOCKED"
-							elseif us == nil then
-								reason = "ACTION_UNAVAILABLE"
-							elseif us.allowed ~= true then
-								reason = ray_locked and "POWER_LOCKED" or "ON_COOLDOWN"
-							end
+							local reason, cd_total, cd_rem = point_status(e, now_ts)
 							local sopt = {
 								action = "point_tower",
 								menu_action = act,
@@ -1040,10 +1059,11 @@ function BridgeCore.create(config)
 								reason = reason,
 								place = item.place,
 							}
+							if t.type == "sunray" then sopt.price = 0 end
 							if reason == "ON_COOLDOWN" and cd_rem ~= nil and cd_rem > 0.05 then
 								sopt.cooldown_remaining = round2(cd_rem)
 							end
-							if cd_total ~= nil and cd_total > 0 then
+							if reason ~= "POWER_LOCKED" and cd_total ~= nil and cd_total > 0 then
 								sopt.cooldown_total = round2(cd_total)
 							end
 							table.insert(special_options, sopt)
@@ -1143,6 +1163,7 @@ function BridgeCore.create(config)
 		end
 		if #special_options > 0 then
 			out.special_options = special_options
+			if t.type == "sunray" then out.manual_target = "enemy" end
 		end
 		if is_holder and t.type ~= "holder" and (#build_options > 0 or #upgrade_options > 0 or e.unfreeze_upgrade_to) then
 			out.special_holder = true
@@ -1759,6 +1780,9 @@ function BridgeCore.create(config)
 			local r_range = round2(ranged_atk.max_range)
 			if r_range ~= nil and r_range > 0 then
 				profile.ranged_range = r_range
+				if (finite_num(ranged_atk.min_range) or 0) > 0 then
+					profile.ranged_min_range = round2(ranged_atk.min_range)
+				end
 			end
 			local btpl = get_entity_template_safe(entity_db, ranged_atk.bullet)
 			local rmin = btpl and type(btpl.bullet) == "table" and finite_num(btpl.bullet.damage_min) or nil
@@ -2740,7 +2764,32 @@ function BridgeCore.create(config)
 		return best
 	end
 
-	local function collect_enemy_immunities(e)
+	-- Only for an enemy already on screen. A modifier can replace either live
+	-- mask (even at queue time), or add just one bit such as F_THORN. Project
+	-- each mask separately before mapping overlapping names such as poison.
+	local function collect_enemy_immunities(e, tpl)
+		if not (tpl and tpl.vis and tpl.health and e.vis and e.health) then return nil end
+		local base = tpl.vis.bans
+		if type(base) ~= "number" or type(tpl.health.immune_to) ~= "number"
+			or type(e.vis.bans) ~= "number" or type(e.health.immune_to) ~= "number" then return nil end
+		-- Only bans common to all documented phases can be a species fact.
+		-- Umbra pieces start at F_ALL and switch to bans_walking (KR2:9123).
+		-- Tremors start underground, bandersnatches switch rolling/standing.
+		for key, mask in pairs(tpl.vis) do
+			if type(key) == "string" and key:match("^bans_") and type(mask) == "number" then
+				base = bit.band(base, mask)
+			end
+		end
+		if bit.tobit(tpl.vis.bans) == -1 then
+			if bit.tobit(e.vis.bans) == -1 then return nil end
+			if tpl.active_vis_bans then base = bit.band(base, tpl.active_vis_bans) end
+			if bit.tobit(base) == -1 then return nil end
+		end
+		local bans = bit.band(e.vis.bans, base)
+		local imm = bit.band(e.health.immune_to, tpl.health.immune_to)
+		-- An overwritten mask can hide native bits too. Don't let an incomplete
+		-- sample erase previously verified facts.
+		local verified = bans == bit.tobit(base) and imm == bit.tobit(tpl.health.immune_to)
 		local tags = {}
 		local seen = {}
 		local function add_tag(tag)
@@ -2750,7 +2799,6 @@ function BridgeCore.create(config)
 			end
 		end
 
-		local imm = (type(e.health) == "table" and type(e.health.immune_to) == "number") and e.health.immune_to or 0
 		if imm ~= 0 then
 			for _, spec in ipairs(DAMAGE_IMMUNITY_SPECS) do
 				local mask = finite_num(rawget(_G, spec.global)) or spec.fallback
@@ -2760,7 +2808,6 @@ function BridgeCore.create(config)
 			end
 		end
 
-		local bans = (type(e.vis) == "table" and type(e.vis.bans) == "number") and e.vis.bans or 0
 		if bans ~= 0 then
 			for _, spec in ipairs(VIS_BAN_IMMUNITY_SPECS) do
 				local mask = finite_num(rawget(_G, spec.global)) or spec.fallback
@@ -2778,10 +2825,7 @@ function BridgeCore.create(config)
 			if bit.band(bans, 134217728) ~= 0 then add_tag("disintegrate") end
 		end
 
-		if #tags > 0 then
-			return tags
-		end
-		return nil
+		return #tags > 0 and tags or nil, verified or nil
 	end
 
 	local function enemy_passives(e, entry, difficulty)
@@ -2811,21 +2855,19 @@ function BridgeCore.create(config)
 		end
 	end
 
-	local function collect_slow_factors(store)
-		local by_target = {}
-		if type(store.entities) ~= "table" then
-			return by_target
-		end
+	local function collect_enemy_modifiers(store)
+		local by_target, invisible = {}, {}
 		for _, m in pairs(store.entities) do
-			if type(m) == "table" and type(m.modifier) == "table" and m.modifier.target_id ~= nil and type(m.slow) == "table" then
-				local f = finite_num(m.slow.factor)
+			if type(m) == "table" and type(m.modifier) == "table" and m.modifier.target_id ~= nil then
+				local tid = m.modifier.target_id
+				if m.template_name == "mod_xerxes_invisibility" then invisible[tid] = true end
+				local f = type(m.slow) == "table" and finite_num(m.slow.factor) or nil
 				if f ~= nil and f > 0 then
-					local tid = m.modifier.target_id
 					by_target[tid] = (by_target[tid] or 1.0) * f
 				end
 			end
 		end
-		return by_target
+		return by_target, invisible
 	end
 
 	local function collect_enemies(store)
@@ -2834,12 +2876,13 @@ function BridgeCore.create(config)
 		local f_boss = finite_num(rawget(_G, "F_BOSS")) or 32
 		local f_miniboss = finite_num(rawget(_G, "F_MINIBOSS")) or 64
 		local f_ranged = finite_num(rawget(_G, "F_RANGED")) or 2
-		local slow_by_target = collect_slow_factors(store)
 		local enemies = {}
 
 		if type(store.entities) ~= "table" then
 			return enemies
 		end
+		local slow_by_target, invisible = collect_enemy_modifiers(store)
+		local db = safe_require("entity_db")
 
 		for _, e in pairs(store.entities) do
 			if type(e) == "table" and e.enemy ~= nil then
@@ -2852,7 +2895,7 @@ function BridgeCore.create(config)
 					local is_boss = (bit.band(vis_flags, f_boss) ~= 0)
 					local is_miniboss = (bit.band(vis_flags, f_miniboss) ~= 0)
 					local ranged = (type(e.ranged) == "table" and type(e.ranged.attacks) == "table" and #e.ranged.attacks > 0)
-					local stealth = (bit.band(vis_bans, f_ranged) ~= 0)
+					local ranged_banned = bit.band(vis_bans, f_ranged) ~= 0
 
 					local blocked = is_enemy_blocked(e, store.entities)
 					local stunned = (type(e.unit) == "table" and e.unit.is_stunned == true) or false
@@ -2901,13 +2944,19 @@ function BridgeCore.create(config)
 					if ranged then
 						entry.ranged = true
 					end
-					if stealth then
-						entry.stealth = true
+					if ranged_banned then
+						-- KR2 game_scripts:951-972,7569-7580. F_RANGED alone
+						-- also occurs during teleport, burrowing and boss phases.
+						local hiding = e.hidden and F_TWISTER
+							and vis_bans == bit.bor(F_BLOCK, f_ranged, F_BLOOD, F_TWISTER)
+						if bit.tobit(vis_bans) ~= -1 and (hiding or invisible[e.id]) then
+							entry.stealth = true
+						else
+							entry.ranged_untargetable = true
+						end
 					end
-					local imm_tags = collect_enemy_immunities(e)
-					if imm_tags then
-						entry.immune_to = imm_tags
-					end
+					local tpl = get_entity_template_safe(db, e.template_name)
+					entry.immune_to, entry.immunity_verified = collect_enemy_immunities(e, tpl)
 					enemy_passives(e, entry, store.level_difficulty)
 					table.insert(enemies, entry)
 				end
@@ -2923,6 +2972,63 @@ function BridgeCore.create(config)
 			return (tonumber(a.id) or 0) < (tonumber(b.id) or 0)
 		end)
 		return enemies
+	end
+
+	-- Only at a stop. Recent damage plus a shooter that can still target this
+	-- particular unit indicates exposure. Enemy arrows can lack a source_id.
+	local function collect_ranged_pressure(store, data)
+		local now = finite_num(store.tick_ts) or 0
+		local shooters, holding = {}, {}
+		for _, row in ipairs(data.enemies) do
+			local e = store.entities[row.id]
+			if e and row.blocked then
+				for _, id in ipairs(e.enemy.blockers) do holding[id] = true end
+			end
+			if e and row.ranged then
+				local recent = false
+				for _, a in ipairs(e.ranged.attacks) do
+					local range = finite_num(a.max_range)
+					if not a.disabled and range and range > 0 and type(a.bullet) == "string" and a.bullet ~= "" then
+						row.ranged_range = math.max(range, row.ranged_range or 0)
+						local ts = finite_num(a.ts)
+						if ts and ts > 0 and now >= ts and now - ts <= 3 then recent = true end
+					end
+				end
+				if recent and not row.blocked and not row.stunned then shooters[#shooters + 1] = e end
+			end
+		end
+		if #shooters == 0 then return end
+
+		local SU = require("script_utils")
+		local function threat_id(unit)
+			local hit = unit.regen and finite_num(unit.regen.last_hit_ts)
+			if not hit or hit <= 0 or now < hit or now - hit > 2 or not unit.health or unit.health.dead
+				or not unit.pos or not unit.vis or not unit.unit then return nil end
+			if unit.health.hp and unit.health.hp == unit.health.hp_max then return nil end
+			for _, enemy in ipairs(shooters) do
+				if SU.can_range_soldier(store, enemy, unit) then return enemy.id end
+			end
+		end
+		for _, h in ipairs(data.heroes) do
+			local hero = store.entities[h.id]
+			if hero and not h.is_clone and not holding[h.id] then h.ranged_threat_id = threat_id(hero) end
+		end
+		for _, t in ipairs(data.towers) do
+			if t.can_rally and t.soldiers and t.soldiers.alive > 0 and not t.blocked and not t.constructing then
+				local threat
+				local tower = store.entities[t.id]
+				for _, s in pairs(tower and tower.barrack.soldiers or {}) do
+					-- A rally order would move the whole squad, including its blockers.
+					local soldier = type(s) == "table" and store.entities[s.id]
+					if soldier and holding[s.id] then
+						threat = nil
+						break
+					end
+					if soldier then threat = threat or threat_id(soldier) end
+				end
+				t.ranged_threat_id = threat
+			end
+		end
 	end
 
 	-- Human-fair skull-flag preview for ONLY the immediate ready next wave (never leaks future waves).
@@ -4118,15 +4224,18 @@ function BridgeCore.create(config)
 				battle_info.tower_families = tower_families
 			end
 			data.battle = battle_info
+			data.enemies = collect_enemies(store)
 			local detail
 			if params.tower_details == true then
 				detail = require_sibling("tower_cards").reader(require("entity_db"), require("data.tower_menus_data"),
-					lookup_i18n_msg, params.holder_id)
+					lookup_i18n_msg, params.holder_id, store, data.enemies)
 			end
 			data.towers = collect_towers(store, detail)
 			data.heroes = collect_heroes(g)
 			data.abilities = collect_abilities(g, upgrades_info)
-			data.enemies = collect_enemies(store)
+			if in_battle and data.paused and not data.gui_hidden and #data.enemies > 0 then
+				collect_ranged_pressure(store, data)
+			end
 			data.paths = collect_paths()
 			local interactables = collect_interactables(store)
 			if interactables ~= nil then
@@ -5752,13 +5861,15 @@ function BridgeCore.create(config)
 		if not us then
 			return err_resp("ACTION_UNAVAILABLE", "Tower lacks user_selection component")
 		end
-		if us.allowed ~= true then
-			local ray_locked = (type(e.powers) == "table" and type(e.powers.ray) == "table"
-				and (finite_num(e.powers.ray.level) or 0) <= 0)
-			if ray_locked then
-				return err_resp("POWER_LOCKED", "Tower ray power must be unlocked (level >= 1) before firing")
-			end
-			return err_resp("ON_COOLDOWN", "Tower point attack is not charged yet (user_selection.allowed ~= true)")
+		local reason = point_status(e, store.tick_ts)
+		if reason == "POWER_LOCKED" then
+			return err_resp(reason, "Tower ray power must be unlocked (level >= 1) before firing")
+		elseif reason == "ACTION_UNAVAILABLE" then
+			return err_resp(reason, "Tower lacks its native enemy selection callback")
+		elseif reason == "TOWER_BUSY" then
+			return err_resp(reason, "Tower already has a pending aim point")
+		elseif reason then
+			return err_resp(reason, "Tower point attack is not charged yet")
 		end
 
 		local needs_point = not (us.ignore_point == true)
@@ -5785,8 +5896,10 @@ function BridgeCore.create(config)
 			us.in_progress = false
 		end
 
+		-- A settled order means the native tower consumed this point. The
+		-- projectile and damage can still be pending during its shoot animation.
 		local pulse_ticks, settled = pulse_sim_ticks(g, 2, function()
-			return us.new_pos == nil and us.allowed ~= true
+			return us.new_pos == nil and point_status(e, store.tick_ts) == "ON_COOLDOWN"
 		end)
 
 		local resp_data = {

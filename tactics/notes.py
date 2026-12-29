@@ -103,6 +103,12 @@ def _parse_note(data: bytes, empty: dict[str, Any]) -> dict[str, Any]:
         raw.pop("schema_version", None)
     note = {**empty, **raw}
     _check_note(note, empty)
+    # Old v2 reports unioned temporary bans across every poll. Isolate only
+    # those labels in the parsed copy. Reading a note never writes a migration.
+    for name, info in note["observed_enemies"].items():
+        if "immune_to" in info and info.get("immunity_verified") is not True:
+            old = note.setdefault("legacy", {}).setdefault("unverified_immunities", {})
+            old[name] = info.pop("immune_to")
     return note
 
 
@@ -334,8 +340,14 @@ def merge_enemy_sighting(dst: dict[str, Any], src: dict[str, Any], wave: int) ->
     _merge_observed_stats(dst, src, ("hp_max", "armor", "magic_armor", "lives_cost"))
     if "flying" in src:
         dst["flying"] = bool(dst.get("flying") or src["flying"])
-    if src.get("immune_to"):
-        dst["immune_to"] = sorted(set(dst.get("immune_to", [])) | set(src["immune_to"]))
+    # Only a complete native sample can replace this fact. In particular, an
+    # empty verified sample clears it, while an old bridge or phase gap cannot.
+    if src.get("immunity_verified") is True:
+        dst["immunity_verified"] = True
+        if src.get("immune_to"):
+            dst["immune_to"] = sorted(set(src["immune_to"]))
+        else:
+            dst.pop("immune_to", None)
     for key in ("dodge", "death_spawn_count", "death_explosion"):
         if key in src:
             dst[key] = src[key]
