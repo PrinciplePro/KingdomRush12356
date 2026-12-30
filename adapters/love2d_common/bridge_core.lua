@@ -135,6 +135,7 @@ function BridgeCore.create(config)
 			leak_alert_tier = {},
 			leak_tracks = {},
 			hero_xp = {},
+			hero_contact = {},
 			hero_dead_state = {},
 			hero_low_hp_alerted = {},
 			hero_ready_armed = {},
@@ -425,6 +426,7 @@ function BridgeCore.create(config)
 		M.tracker.leak_alert_tier = {}
 		M.tracker.leak_tracks = {}
 		M.tracker.hero_xp = {}
+		M.tracker.hero_contact = {}
 		M.tracker.hero_dead_state = {}
 		M.tracker.hero_low_hp_alerted = {}
 		M.tracker.hero_ready_armed = {}
@@ -1751,9 +1753,14 @@ function BridgeCore.create(config)
 		-- Basic ranged average damage & range (supports ranged.attacks + KR1 Bolin timed basic shot
 		-- + level_stats.ranged_damage_min/max fallback for ray heroes like Wizard & Phoenix)
 		local ranged_atk = nil
+		-- Some unlockable projectiles have no xp_from_skill (e.g. KR2 boulders).
+		-- Do not turn a melee hero into a ranged one when such a skill unlocks.
+		local base = entity_db and entity_db.entities and entity_db.entities[h.template_name]
+		local basic = base and base.ranged and base.ranged.attacks
 		if type(h.ranged) == "table" and type(h.ranged.attacks) == "table" then
-			for _, a in ipairs(h.ranged.attacks) do
-				if type(a) == "table" and not a.disabled then
+			for i, a in ipairs(h.ranged.attacks) do
+				if type(a) == "table" and not a.disabled and not a.xp_from_skill
+					and not (basic and basic[i] and basic[i].disabled) then
 					local mr = finite_num(a.max_range)
 					if mr ~= nil and mr > 0 and type(a.bullet) == "string" and #a.bullet > 0 then
 						ranged_atk = a
@@ -1763,8 +1770,10 @@ function BridgeCore.create(config)
 			end
 		end
 		if ranged_atk == nil and type(h.timed_attacks) == "table" and type(h.timed_attacks.list) == "table" then
-			for _, a in ipairs(h.timed_attacks.list) do
-				if type(a) == "table" and not a.disabled then
+			local timed = base and base.timed_attacks and base.timed_attacks.list
+			for i, a in ipairs(h.timed_attacks.list) do
+				if type(a) == "table" and not a.disabled and not a.xp_from_skill
+					and not (timed and timed[i] and timed[i].disabled) then
 					local mr = finite_num(a.max_range)
 					local cd = finite_num(a.cooldown)
 					if mr ~= nil and mr > 0 and type(a.bullet) == "string" and #a.bullet > 0
@@ -1841,6 +1850,21 @@ function BridgeCore.create(config)
 		end
 		if type(h.teleport) == "table" and not h.teleport.disabled then
 			profile.can_teleport = true
+			profile.teleport_min_distance = finite_num(h.teleport.min_distance)
+			profile.teleport_delay = finite_num(h.teleport.delay)
+			-- Use the loaded game's actual frames (including pre-roll). No guessed
+			-- duration when the animation database isn't ready.
+			local db = package.loaded["klove.animation_db"]
+			local sprite = h.render and h.render.sprites and h.render.sprites[1]
+			local names = h.teleport.animations
+			if type(db) == "table" and db.db and sprite and sprite.prefix
+				and type(names) == "table" and names[1] and names[2] then
+				local prefix = sprite.prefix .. "_"
+				local exit, enter = prefix .. names[1], prefix .. names[2]
+				if db:has_animation(exit) and db:has_animation(enter) then
+					profile.teleport_anim_sec = round2(db:duration(exit) + db:duration(enter))
+				end
+			end
 		end
 
 		return profile
@@ -1879,7 +1903,31 @@ function BridgeCore.create(config)
 		if now - prev.since >= 12 then return math.floor(now - prev.since) end
 	end
 
-	-- Accurately classifies real-time hero state: dead / moving / engaged / healing / idle.
+	-- An active animation is not necessarily an attack. Casts with neither an
+	-- offensive payload nor an enemy target (e.g. summoning a soldier) give no
+	-- contact evidence. Do not infer hostility from visibility flags or XP.
+	local function cast_evidence(h, anim)
+		if anim:find("^attack") or anim:find("^shoot") or anim:find("^ranged") then return "attack" end
+		for _, a in ipairs(h.timed_attacks and h.timed_attacks.list or {}) do
+			if not a.disabled and type(a.animation) == "string" and anim == string.lower(a.animation) then
+				if a.bullet or a.damage_radius or a.damage_type or a.type == "area" then return "attack" end
+				-- Alric's sand warriors require an enemy within range_nodes.
+				if a.type == "spawn" and (finite_num(a.range_nodes) or 0) > 0 then return "attack" end
+				local entity_db = safe_require("entity_db")
+				if a.mod then
+					local mod = get_entity_template_safe(entity_db, a.mod)
+					if mod and (mod.armor_reduction or mod.magic_armor_reduction
+						or (finite_num(mod.inflicted_damage_factor) or 1) < 1) then return "attack" end
+					return "support"
+				end
+				local child = get_entity_template_safe(entity_db, a.entity)
+				if child and not child.soldier and a.max_range then return "attack" end
+			end
+		end
+	end
+
+	-- The state describes what the hero is doing. Evidence describes direct
+	-- enemy contact independently of movement, support and skill XP.
 	-- Uses short capped attack-fire window (<= 2.5s basic, <= 1.2s long-CD skill) so ranged heroes
 	-- between basic shots stay `engaged` while 15-30s skill cooldowns never mask `idle`.
 	local function classify_hero_state(h, store, now_ts)
@@ -1887,11 +1935,11 @@ function BridgeCore.create(config)
 			return "dead"
 		end
 
-		local has_live_target = false
+		local has_live_target, target = false, nil
 		if type(h.soldier) == "table" and h.soldier.target_id ~= nil then
 			if type(store) == "table" and type(store.entities) == "table" then
-				local tgt = store.entities[h.soldier.target_id]
-				if type(tgt) == "table" and not (type(tgt.health) == "table" and tgt.health.dead == true) then
+				target = store.entities[h.soldier.target_id]
+				if type(target) == "table" and not (type(target.health) == "table" and target.health.dead == true) then
 					has_live_target = true
 				end
 			else
@@ -1909,16 +1957,19 @@ function BridgeCore.create(config)
 
 		local rally_new = (type(h.nav_rally) == "table" and h.nav_rally.new == true)
 		local has_wps = (type(h.nav_grid) == "table" and type(h.nav_grid.waypoints) == "table" and #h.nav_grid.waypoints > 0)
-		local not_arrived = (type(h.motion) == "table" and h.motion.arrived == false)
 		local moving_vel = (type(h.motion) == "table" and type(h.motion.speed) == "table"
-			and (((finite_num(h.motion.speed.x) or 0) ^ 2 + (finite_num(h.motion.speed.y) or 0) ^ 2) > 1.0))
+			and ((finite_num(h.motion.speed.x) or 0) ~= 0 or (finite_num(h.motion.speed.y) or 0) ~= 0))
 
-		if rally_new or has_wps or ((not has_live_target) and (not_arrived or moving_vel or is_walk_anim)) then
-			return "moving"
+		local hit = h.regen and finite_num(h.regen.last_hit_ts)
+		local contact = (has_live_target and target and target.enemy and "target")
+			or (hit and hit > 0 and now_ts >= hit and now_ts - hit <= 2 and "hit") or nil
+		-- Native ranged attacks also clear motion.arrived while standing still.
+		if rally_new or has_wps or moving_vel or is_walk_anim then
+			return "moving", contact
 		end
 
 		if has_live_target then
-			return "engaged"
+			return "engaged", contact
 		end
 
 		if #anim_lc > 0 then
@@ -1934,7 +1985,7 @@ function BridgeCore.create(config)
 				or string.sub(anim_lc, 1, 5) == "raise"
 				or anim_lc == "fly")
 			if not is_non_combat_anim then
-				return "engaged"
+				return "engaged", contact or cast_evidence(h, anim_lc)
 			end
 		end
 
@@ -1960,16 +2011,12 @@ function BridgeCore.create(config)
 		end
 
 		if (type(h.melee) == "table" and attack_recently_fired(h.melee.attacks, false))
-			or (type(h.ranged) == "table" and attack_recently_fired(h.ranged.attacks, false))
-			or (type(h.timed_attacks) == "table" and attack_recently_fired(h.timed_attacks.list, true)) then
-			return "engaged"
+			or (type(h.ranged) == "table" and attack_recently_fired(h.ranged.attacks, false)) then
+			return "engaged", "attack"
 		end
-
-		if type(h.regen) == "table" then
-			local lht = finite_num(h.regen.last_hit_ts)
-			if lht ~= nil and lht > 0 and now_ts >= lht and (now_ts - lht) <= 2.0 then
-				return "engaged"
-			end
+		-- Timed skills can set ts even on a failed target search.
+		if contact or (type(h.timed_attacks) == "table" and attack_recently_fired(h.timed_attacks.list, true)) then
+			return "engaged", contact
 		end
 
 		local hp = type(h.health) == "table" and finite_num(h.health.hp) or nil
@@ -1985,6 +2032,34 @@ function BridgeCore.create(config)
 		end
 
 		return "idle"
+	end
+
+	-- Shared by the simulation tick and get_state. Duplicate reads of a frozen
+	-- tick add no time. Never bridge a gap in observations or an empty battlefield.
+	local function track_hero_activity(g, h, active, now, state, evidence)
+		local id = h.id
+		if active and state == "idle" then
+			M.tracker.hero_idle_since[id] = M.tracker.hero_idle_since[id] or now
+		else
+			M.tracker.hero_idle_since[id] = nil
+		end
+		if not active or state == "dead" or is_gui_hidden(g) or not is_in_active_battle(g) then
+			M.tracker.hero_contact[id] = nil
+			return
+		end
+		local rec = M.tracker.hero_contact[id]
+		if not rec or now < rec.last or now - rec.last > 1 then
+			rec = { since = now }
+			M.tracker.hero_contact[id] = rec
+		end
+		rec.last = now
+		if evidence == "support" then
+			rec.support = now
+		elseif evidence then
+			rec.since = now
+		end
+		local gap = now - rec.since
+		return gap >= 8 and math.floor(gap) or nil, rec.support and now - rec.support < 8 or nil
 	end
 
 	local function snapshot_hero_skill_levels(h)
@@ -2254,7 +2329,7 @@ function BridgeCore.create(config)
 			local dead = (type(h.health) == "table" and h.health.dead == true) or false
 			local prog = resolve_hero_progression(h, clone_flag)
 			local combat_profile = build_hero_combat_profile(h, prog.lv, clone_flag)
-			local hero_state = classify_hero_state(h, store, now_ts)
+			local hero_state, evidence = classify_hero_state(h, store, now_ts)
 
 			-- Seed hero_last_level on first observation so subsequent hero-level-increased diffs skill changes
 			if h.id ~= nil and not clone_flag and M.tracker.hero_last_level[h.id] == nil then
@@ -2264,15 +2339,11 @@ function BridgeCore.create(config)
 				}
 			end
 
-			local idle_sec = 0
+			local idle_sec, no_contact, supporting = 0
 			if h.id ~= nil and not clone_flag then
-				if (not dead) and hero_state == "idle" and enemies_alive then
-					if M.tracker.hero_idle_since[h.id] == nil then
-						M.tracker.hero_idle_since[h.id] = now_ts
-					end
+				no_contact, supporting = track_hero_activity(g, h, enemies_alive, now_ts, hero_state, evidence)
+				if M.tracker.hero_idle_since[h.id] then
 					idle_sec = math.max(0, now_ts - M.tracker.hero_idle_since[h.id])
-				else
-					M.tracker.hero_idle_since[h.id] = nil
 				end
 			end
 
@@ -2466,6 +2537,8 @@ function BridgeCore.create(config)
 				lv = prog.lv,
 				xp = type(h.hero) == "table" and finite_num(h.hero.xp) or nil,
 				state = hero_state,
+				no_contact_sec = no_contact,
+				recent_support = supporting,
 				rally_pos = rally_pos,
 				combat_profile = combat_profile,
 				progression = prog,
@@ -2847,7 +2920,9 @@ function BridgeCore.create(config)
 			entry.death_spawn_count = pick_level_val(spawn.quantity, difficulty)
 		else
 			local hit = child.aura or child.bullet
-			if hit and hit.damage_max and (hit.radius or hit.damage_radius) then
+			-- A spawn-only projectile can inherit damage fields but use DAMAGE_NONE.
+			if hit and hit.damage_type ~= (rawget(_G, "DAMAGE_NONE") or 0)
+				and hit.damage_max and (hit.radius or hit.damage_radius) then
 				entry.death_explosion = { radius = hit.radius or hit.damage_radius,
 					damage_min = pick_level_val(hit.damage_min, difficulty),
 					damage_max = pick_level_val(hit.damage_max, difficulty) }
@@ -3684,6 +3759,8 @@ function BridgeCore.create(config)
 			if hid ~= nil and type(h.health) == "table" and not is_hero_clone(h) then
 				local is_dead = (h.health.dead == true)
 				xp_gap(g, h, enemies_alive, poll_now_ts)
+				local state, evidence = classify_hero_state(h, store, poll_now_ts)
+				track_hero_activity(g, h, enemies_alive, poll_now_ts, state, evidence)
 				local prev_dead = M.tracker.hero_dead_state[hid]
 				if prev_dead == nil then
 					M.tracker.hero_dead_state[hid] = is_dead
@@ -3722,17 +3799,7 @@ function BridgeCore.create(config)
 					hero_level_up_hit = lu_ev
 				end
 
-				-- Track hero idle duration strictly when alive enemies exist and hero is idle
 				if not is_dead then
-					local h_state = classify_hero_state(h, store, poll_now_ts)
-					if h_state == "idle" and enemies_alive then
-						if M.tracker.hero_idle_since[hid] == nil then
-							M.tracker.hero_idle_since[hid] = poll_now_ts
-						end
-					else
-						M.tracker.hero_idle_since[hid] = nil
-					end
-
 					local hp = finite_num(h.health.hp)
 					local hp_max = finite_num(h.health.hp_max)
 					if hp ~= nil and hp_max ~= nil and hp_max > 0 then
@@ -4163,6 +4230,7 @@ function BridgeCore.create(config)
 		return families
 	end
 
+	local collect_hero_positions
 	local function handle_get_state(params)
 		params = type(params) == "table" and params or {}
 		local allow_wave_peek = (params.allow_wave_peek == true)
@@ -4233,10 +4301,13 @@ function BridgeCore.create(config)
 			data.towers = collect_towers(store, detail)
 			data.heroes = collect_heroes(g)
 			data.abilities = collect_abilities(g, upgrades_info)
+			data.paths = collect_paths()
 			if in_battle and data.paused and not data.gui_hidden and #data.enemies > 0 then
 				collect_ranged_pressure(store, data)
+				if slot_idx == 3 and not data.notification_open and not data.pause_menu_open and #data.heroes > 0 then
+					collect_hero_positions(store, data)
+				end
 			end
-			data.paths = collect_paths()
 			local interactables = collect_interactables(store)
 			if interactables ~= nil then
 				data.interactables = interactables
@@ -4933,6 +5004,125 @@ function BridgeCore.create(config)
 			end
 		end
 		return true, nil, nil, wp
+	end
+
+	-- Private pause-only shortlist. Validate the exact coordinates that act
+	-- will receive, including pathfinding for moves below a teleport threshold.
+	collect_hero_positions = function(store, data)
+		-- Match tactics.topology.attack_ellipses, including displaced firing origins.
+		local fire = {}
+		for _, t in ipairs(data.towers) do
+			local pos, offset, radius = t.pos, t.range_offset, t.attack_range
+			if t.fire_origin then
+				pos, offset, radius = t.fire_origin, nil, t.fire_origin.range
+			end
+			if not (t.is_holder or t.blocked or t.constructing or t.manual_target)
+				and pos and pos.x and pos.y and (radius or 0) > 0 then
+				fire[#fire+1] = {
+					x = pos.x + (offset and offset.x or 0),
+					y = pos.y + (offset and offset.y or 0),
+					range = radius,
+				}
+			end
+		end
+		if #fire == 0 then return end
+		local U = require("utils")
+		local function covered(point)
+			for _, tower in ipairs(fire) do
+				if U.is_inside_ellipse(point, tower, tower.range) then return true end
+			end
+			return false
+		end
+		local function candidates(h, row)
+			local P, GR = safe_require("path_db"), safe_require("grid_db")
+			if not (h.nav_rally and h.nav_grid and h.pos and P and P.valid_node_nearby
+				and GR and GR.cell_is_only and GR.find_waypoints) then return end
+			local out, checks = {}, 0
+			local function offer(x, y, pi, ni)
+				if #out >= 16 or checks >= 32 then return end
+				for _, p in ipairs(out) do
+					if p.x == x and p.y == y then return end
+				end
+				local travel = vec_dist(x, y, h.pos.x, h.pos.y)
+				local profile = row.combat_profile
+				if travel < 32 or (travel >= 3 * (profile.move_speed or 0)
+					and not (profile.teleport_min_distance and travel > profile.teleport_min_distance)) then return end
+				-- Uncovered stretches of road must not spend either budget.
+				local point = { x = x, y = y, path_index = pi, ni = ni }
+				if not covered(point) then return end
+				checks = checks + 1
+				if validate_hero_move_dest(h, x, y) then
+					out[#out+1] = point
+				end
+			end
+			-- Try up to four intersections between blocking positions before
+			-- sampling the roads. Off-road points never bypass native validation.
+			local reach = row.combat_profile.ranged_range
+			if reach and not row.ranged_threat_id then
+				local points = {}
+				local function add_point(p)
+					if #points >= 6 then return end
+					for _, q in ipairs(points) do
+						if vec_dist(p.x, p.y, q.x, q.y) < 32 then return end
+					end
+					points[#points+1] = p
+				end
+				for _, t in ipairs(data.towers) do
+					if t.can_rally and t.rally_pos and not (t.is_holder or t.blocked or t.constructing) then
+						add_point(t.rally_pos)
+					end
+				end
+				for _, e in ipairs(data.enemies) do
+					if e.blocked and e.pos then add_point(e.pos) end
+				end
+				for i, a in ipairs(points) do
+					for j = i+1, #points do
+						local b = points[j]
+						if checks < 4 and U.is_inside_ellipse(a, b, 2 * reach) then
+							offer(round2((a.x+b.x)/2), round2((a.y+b.y)/2))
+						end
+					end
+				end
+			end
+			local first = {}
+			for _, e in ipairs(data.enemies) do
+				if e.path_index and e.node_index and (not row.ranged_threat_id or e.id == row.ranged_threat_id) then
+					local pi = e.path_index
+					first[pi] = math.min(first[pi] or math.huge, e.node_index)
+				end
+			end
+			-- Interleave lanes so one long road cannot monopolize the shortlist.
+			local roads, longest = {}, 0
+			for _, path in ipairs(data.paths) do
+				local pi = path.path_index
+				if path.active and first[pi] then
+					local road = {}
+					for i = 2, #path.waypoints - 1 do
+						local p = path.waypoints[i]
+						if p.ni > first[pi] then road[#road+1] = p end
+					end
+					roads[#roads+1] = {pi = pi, points = road}
+					longest = math.max(longest, #road)
+				end
+			end
+			for i = 1, longest do
+				for _, lane in ipairs(roads) do
+					local p = lane.points[i]
+					if p then offer(p.x, p.y, lane.pi, p.ni) end
+				end
+			end
+			if #out > 0 then row.move_candidates = out end
+		end
+		for _, row in ipairs(data.heroes) do
+			local h = store.entities[row.id]
+			if h and not row.dead and not row.is_clone and row.state ~= "moving"
+				and (row.ranged_threat_id or (row.state == "idle" and not row.recent_support
+					and row.hp and row.hp_max and row.hp >= 0.85 * row.hp_max
+					and row.progression.can_level_in_stage and ((row.idle_sec or 0) >= 8
+						or row.no_contact_sec or row.xp_stalled_sec))) then
+				candidates(h, row)
+			end
+		end
 	end
 
 	local function nearest_hero_anchor(P, store, anchor, path_index)

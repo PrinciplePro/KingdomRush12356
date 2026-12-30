@@ -2531,7 +2531,8 @@
       "rally_pos": {"x": 757, "y": 296},
       "near_tower": "T22",
       "xp_pct": 0,
-      "skills": [{"id": "ultimate", "kind": "ultimate", "lv": 0, "ready": false}]
+      "skills": [{"id": "ultimate", "kind": "ultimate", "lv": 0, "ready": false}],
+      "rallies_in_range": []
      }
     ],
     "abilities": [
@@ -2939,7 +2940,8 @@
       "rally_pos": {"x": 757, "y": 296},
       "near_tower": "T22",
       "xp_pct": 0,
-      "skills": [{"id": "ultimate", "kind": "ultimate", "lv": 0, "ready": false}]
+      "skills": [{"id": "ultimate", "kind": "ultimate", "lv": 0, "ready": false}],
+      "rallies_in_range": []
      }
     ],
     "abilities": [
@@ -4675,6 +4677,7 @@
        "ranged_dmg_avg": 10,
        "ranged_range": 215,
        "can_hit_air": true,
+       "ranged_min_range": 67.5,
        "move_speed": 75
       },
       "progression": {"mode": "persistent", "lv": 1, "max_lv": 10, "can_level_in_stage": true, "xp_pct": 0},
@@ -5211,7 +5214,8 @@
        {"id": "stab", "kind": "passive", "lv": 1},
        {"id": "volley", "kind": "active", "lv": 2, "ready": false, "cd_sec": 4.2},
        {"id": "ultimate", "kind": "ultimate", "lv": 0, "ready": true}
-      ]
+      ],
+      "rallies_in_range": []
      },
      {
       "id": 702,
@@ -5866,7 +5870,8 @@
        {"id": "stab", "kind": "passive", "lv": 1},
        {"id": "volley", "kind": "active", "lv": 2, "ready": false, "cd_sec": 4.2},
        {"id": "ultimate", "kind": "ultimate", "lv": 0, "ready": true}
-      ]
+      ],
+      "rallies_in_range": []
      },
      {
       "id": 702,
@@ -6413,7 +6418,8 @@
        {"id": "stab", "kind": "passive", "lv": 1},
        {"id": "volley", "kind": "active", "lv": 2, "ready": false, "cd_sec": 4.2},
        {"id": "ultimate", "kind": "ultimate", "lv": 0, "ready": true}
-      ]
+      ],
+      "rallies_in_range": []
      },
      {
       "id": 702,
@@ -8237,6 +8243,7 @@
        "ranged_dmg_avg": 10,
        "ranged_range": 215,
        "can_hit_air": true,
+       "ranged_min_range": 67.5,
        "move_speed": 75
       },
       "progression": {"mode": "persistent", "lv": 1, "max_lv": 10, "can_level_in_stage": true, "xp_pct": 0},
@@ -8275,6 +8282,7 @@
        "ranged_dmg_avg": 10,
        "ranged_range": 215,
        "can_hit_air": true,
+       "ranged_min_range": 67.5,
        "move_speed": 75
       },
       "progression": {"mode": "persistent", "lv": 1, "max_lv": 10, "can_level_in_stage": true, "xp_pct": 0},
@@ -9124,7 +9132,8 @@
        {"id": "stab", "kind": "passive", "lv": 1},
        {"id": "volley", "kind": "active", "lv": 2, "ready": false, "cd_sec": 4.2},
        {"id": "ultimate", "kind": "ultimate", "lv": 0, "ready": true}
-      ]
+      ],
+      "rallies_in_range": []
      },
      {
       "id": 702,
@@ -9683,7 +9692,8 @@
        {"id": "stab", "kind": "passive", "lv": 1},
        {"id": "volley", "kind": "active", "lv": 2, "ready": false, "cd_sec": 4.2},
        {"id": "ultimate", "kind": "ultimate", "lv": 0, "ready": true}
-      ]
+      ],
+      "rallies_in_range": []
      },
      {
       "id": 702,
@@ -10282,7 +10292,8 @@
        {"id": "stab", "kind": "passive", "lv": 1},
        {"id": "volley", "kind": "active", "lv": 2, "ready": false, "cd_sec": 4.2},
        {"id": "ultimate", "kind": "ultimate", "lv": 0, "ready": true}
-      ]
+      ],
+      "rallies_in_range": []
      },
      {
       "id": 702,
@@ -10969,7 +10980,8 @@
        {"id": "stab", "kind": "passive", "lv": 1},
        {"id": "volley", "kind": "active", "lv": 2, "ready": false, "cd_sec": 4.2},
        {"id": "ultimate", "kind": "ultimate", "lv": 0, "ready": true}
-      ]
+      ],
+      "rallies_in_range": []
      },
      {
       "id": 702,
@@ -12292,7 +12304,8 @@
        {"id": "stab", "kind": "passive", "lv": 1},
        {"id": "volley", "kind": "active", "lv": 2, "ready": false, "cd_sec": 4.2},
        {"id": "ultimate", "kind": "ultimate", "lv": 0, "ready": true}
-      ]
+      ],
+      "rallies_in_range": []
      },
      {
       "id": 702,
@@ -12568,6 +12581,7 @@
        "ranged_dmg_avg": 10,
        "ranged_range": 215,
        "can_hit_air": true,
+       "ranged_min_range": 67.5,
        "move_speed": 75
       },
       "progression": {"mode": "persistent", "lv": 1, "max_lv": 10, "can_level_in_stage": true, "xp_pct": 0},
@@ -12606,6 +12620,7 @@
        "ranged_dmg_avg": 10,
        "ranged_range": 215,
        "can_hit_air": true,
+       "ranged_min_range": 67.5,
        "move_speed": 75
       },
       "progression": {"mode": "persistent", "lv": 1, "max_lv": 10, "can_level_in_stage": true, "xp_pct": 0},
@@ -13071,7 +13086,8 @@
       "rally_pos": {"x": 757, "y": 296},
       "near_tower": "T22",
       "xp_pct": 0,
-      "skills": [{"id": "ultimate", "kind": "ultimate", "lv": 0, "ready": false}]
+      "skills": [{"id": "ultimate", "kind": "ultimate", "lv": 0, "ready": false}],
+      "rallies_in_range": []
      }
     ],
     "abilities": [

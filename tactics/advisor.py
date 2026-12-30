@@ -7,7 +7,7 @@ from typing import Any
 
 from tactics.common import HEAVY_ARMOR, pick, tower_slot
 from tactics.notes import build_loadout_fingerprint, note_for_loadout
-from tactics.positioning import position_hint
+from tactics.positioning import in_basic_range, position_hint, rally_points
 from tactics.topology import analyze_tower_topology, compute_enemy_clusters
 
 _MODE_NAMES: dict[int, str] = {
@@ -199,7 +199,9 @@ def _hero_combat_profile(h: dict[str, Any]) -> dict[str, Any]:
     profile.update(pick(raw, "armor", "magic_armor", "respawn_sec", "melee_dmg_avg", "ranged_dmg_avg", "ranged_range"))
     if "can_hit_air" in raw:
         profile["can_hit_air"] = bool(raw["can_hit_air"])
-    profile.update(pick(raw, "move_speed"))
+    profile.update(pick(raw, "ranged_min_range", "move_speed"))
+    if raw.get("can_teleport"):
+        profile.update(pick(raw, "teleport_min_distance", "teleport_delay", "teleport_anim_sec"))
     for flag in ("is_flying", "can_teleport"):
         if raw.get(flag):
             profile[flag] = True
@@ -528,6 +530,10 @@ def _hero_digest(h: dict[str, Any], near_anchor: str | None, *, in_combat: bool)
     idle_sec = float(h.get("idle_sec") or 0.0)
     if not dead and idle_sec > 0.0:
         he["idle_sec"] = round(idle_sec, 1)
+    gap = h.get("no_contact_sec") or 0
+    if (in_combat and not dead and not h.get("is_clone") and not h.get("recent_support")
+            and gap >= 8 and gap > idle_sec + 1):
+        he["no_contact_sec"] = gap
     he.update(_hero_timers(h))
     skills = _compact_skills(h.get("skills"))
     if skills:
@@ -538,13 +544,16 @@ def _hero_digest(h: dict[str, Any], near_anchor: str | None, *, in_combat: bool)
 def _idle_note(h: dict[str, Any], near_anchor: str | None) -> str | None:
     """Only a living main hero with hp_ratio >= 0.80 that has idled for 8 seconds."""
     idle_sec = float(h.get("idle_sec") or 0.0)
-    if h.get("dead") or h.get("is_clone") or idle_sec < 8.0:
+    gap = h.get("no_contact_sec") or 0
+    if (h.get("dead") or h.get("is_clone") or h.get("recent_support")
+            or (idle_sec < 8 and (gap < 8 or h.get("state") != "idle"))):
         return None
     hp, hp_max = float(h.get("hp") or 0.0), float(h.get("hp_max") or 0.0)
     if hp_max <= 0.0 or (hp / hp_max) < 0.80:
         return None
     where = f"@{near_anchor}" if near_anchor else ""
-    return f"{h.get('template_name')} idle {int(round(idle_sec))}s{where} (hp {int(round((hp / hp_max) * 100))}%)"
+    status = f"idle {round(idle_sec)}s" if idle_sec >= 8 else f"no contact {gap}s"
+    return f"{h.get('template_name')} {status}{where} (hp {int(round((hp / hp_max) * 100))}%)"
 
 
 def _hero_idle_hint(
@@ -667,9 +676,14 @@ def summarize_state(
 
     hero_digest: list[dict[str, Any]] = []
     idle_notes: list[str] = []
+    rallies = rally_points(towers)
     for h in state.get("heroes") or []:
         near_anchor = _resolve_hero_near_tower(h, towers, paths)
-        hero_digest.append(_hero_digest(h, near_anchor, in_combat=bool(enemies) and not state.get("gui_hidden")))
+        row = _hero_digest(h, near_anchor, in_combat=bool(enemies) and not state.get("gui_hidden"))
+        profile = h.get("combat_profile") or {}
+        if rallies and profile.get("ranged_range") and not row["dead"] and h.get("pos") and not h.get("is_clone"):
+            row["rallies_in_range"] = [slot for slot, point in rallies.items() if in_basic_range(profile, h["pos"], point)]
+        hero_digest.append(row)
         note = _idle_note(h, near_anchor) if enemies else None
         if note is not None:
             idle_notes.append(note)

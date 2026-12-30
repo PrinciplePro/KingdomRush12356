@@ -6674,7 +6674,8 @@
        {"id": "stab", "kind": "passive", "lv": 1},
        {"id": "volley", "kind": "active", "lv": 2, "ready": false, "cd_sec": 4.2},
        {"id": "ultimate", "kind": "ultimate", "lv": 0, "ready": true}
-      ]
+      ],
+      "rallies_in_range": ["T04"]
      },
      {
       "id": 702,
@@ -7397,7 +7398,8 @@
        {"id": "stab", "kind": "passive", "lv": 1},
        {"id": "volley", "kind": "active", "lv": 2, "ready": false, "cd_sec": 4.2},
        {"id": "ultimate", "kind": "ultimate", "lv": 0, "ready": true}
-      ]
+      ],
+      "rallies_in_range": ["T04"]
      },
      {
       "id": 702,
@@ -8012,7 +8014,8 @@
        {"id": "stab", "kind": "passive", "lv": 1},
        {"id": "volley", "kind": "active", "lv": 2, "ready": false, "cd_sec": 4.2},
        {"id": "ultimate", "kind": "ultimate", "lv": 0, "ready": true}
-      ]
+      ],
+      "rallies_in_range": ["T04"]
      },
      {
       "id": 702,
@@ -11412,7 +11415,8 @@
        {"id": "stab", "kind": "passive", "lv": 1},
        {"id": "volley", "kind": "active", "lv": 2, "ready": false, "cd_sec": 4.2},
        {"id": "ultimate", "kind": "ultimate", "lv": 0, "ready": true}
-      ]
+      ],
+      "rallies_in_range": ["T04"]
      },
      {
       "id": 702,
@@ -12039,7 +12043,8 @@
        {"id": "stab", "kind": "passive", "lv": 1},
        {"id": "volley", "kind": "active", "lv": 2, "ready": false, "cd_sec": 4.2},
        {"id": "ultimate", "kind": "ultimate", "lv": 0, "ready": true}
-      ]
+      ],
+      "rallies_in_range": ["T04"]
      },
      {
       "id": 702,
@@ -12706,7 +12711,8 @@
        {"id": "stab", "kind": "passive", "lv": 1},
        {"id": "volley", "kind": "active", "lv": 2, "ready": false, "cd_sec": 4.2},
        {"id": "ultimate", "kind": "ultimate", "lv": 0, "ready": true}
-      ]
+      ],
+      "rallies_in_range": ["T04"]
      },
      {
       "id": 702,
@@ -13441,7 +13447,8 @@
        {"id": "stab", "kind": "passive", "lv": 1},
        {"id": "volley", "kind": "active", "lv": 2, "ready": false, "cd_sec": 4.2},
        {"id": "ultimate", "kind": "ultimate", "lv": 0, "ready": true}
-      ]
+      ],
+      "rallies_in_range": ["T04"]
      },
      {
       "id": 702,
@@ -14733,7 +14740,8 @@
        {"id": "stab", "kind": "passive", "lv": 1},
        {"id": "volley", "kind": "active", "lv": 2, "ready": false, "cd_sec": 4.2},
        {"id": "ultimate", "kind": "ultimate", "lv": 0, "ready": true}
-      ]
+      ],
+      "rallies_in_range": ["T04"]
      },
      {
       "id": 702,

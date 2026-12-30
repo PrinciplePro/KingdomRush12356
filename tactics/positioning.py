@@ -20,14 +20,39 @@ def _distance(p: dict, q: dict) -> float:
 
 
 def _safe_distance(enemy: dict) -> float:
-    # Leave room for a squad to spread out. Treat unknown ranged reach conservatively.
-    return (enemy.get("ranged_range") or math.inf) + 15 if enemy.get("ranged") else 55
+    # Native death auras and damaging death bullets both use the attack ellipse.
+    blast = (enemy.get("death_explosion") or {}).get("radius") or 0
+    ranged = (enemy.get("ranged_range") or math.inf) if enemy.get("ranged") else 0
+    return max(55, blast + 15, ranged + 15)
+
+
+def rally_points(towers: list[dict]) -> dict[str, dict]:
+    return {f"T{tower_slot(t)}": t["rally_pos"] for t in towers
+            if t.get("can_rally") and t.get("rally_pos") and tower_slot(t) is not None
+            and not (t.get("is_holder") or t.get("blocked") or t.get("constructing"))}
+
+
+def in_basic_range(profile: dict, origin: dict, point: dict) -> bool:
+    return (profile.get("ranged_min_range") or 0) <= _distance(origin, point) <= (profile.get("ranged_range") or 0)
+
+
+def _travel_seconds(profile: dict, travel: float) -> float | None:
+    threshold = profile.get("teleport_min_distance")
+    if profile.get("can_teleport") and threshold is not None and travel > threshold:
+        anim, delay = profile.get("teleport_anim_sec"), profile.get("teleport_delay")
+        if anim and anim > 0 and delay is not None and delay >= 0:
+            return anim + delay
+        return None  # No reliable arrival estimate.
+    speed = profile.get("move_speed") or 0
+    return travel / speed if travel < 3 * speed else None
 
 
 def _can_train(hero: dict, enemies: list[dict]) -> bool:
-    return (hero.get("state") == "idle" and (hero.get("progression") or {}).get("can_level_in_stage")
+    return (hero.get("state") == "idle" and not hero.get("recent_support")
+            and (hero.get("progression") or {}).get("can_level_in_stage")
             and (hero.get("hp") or 0) >= 0.85 * hero["hp_max"]
-            and ((hero.get("idle_sec") or 0) >= 8 or (hero.get("xp_stalled_sec") or 0) >= 12)
+            and ((hero.get("idle_sec") or 0) >= 8 or (hero.get("xp_stalled_sec") or 0) >= 12
+                 or (hero.get("no_contact_sec") or 0) >= 8)
             and not any(e.get("is_boss") or e.get("is_miniboss") for e in enemies))
 
 
@@ -39,6 +64,8 @@ def _attack_window(point, target, enemies, samples, seconds, reach, minimum) -> 
     if dx * (x - point["x"]) + dy * (y - point["y"]) < 0:
         return False
     gap = _ellipse_dist(point["x"], point["y"], x, y)
+    if target.get("death_explosion") and gap <= _safe_distance(target):
+        return False
     if reach:
         if not max(minimum + 10, reach * 0.55) <= gap <= reach * 0.95:
             return False
@@ -59,46 +86,71 @@ def _attack_window(point, target, enemies, samples, seconds, reach, minimum) -> 
     return True
 
 
-def _hero_spot(hero, enemies, paths, fire, threat) -> dict | None:
-    """Look downstream of the target on actual road nodes."""
+def _hero_spot(hero, enemies, paths, towers, threat) -> dict | None:
+    """Score only points validated for this hero on the current paused frame."""
+    candidates = hero.get("move_candidates")
+    if not candidates:
+        return None
     profile = hero.get("combat_profile") or {}
     reach = profile.get("ranged_range") or 0
     minimum = profile.get("ranged_min_range") or 0
-    speed = profile.get("move_speed") or 0
     origin = hero["pos"]
     if threat:
         # A healthy archer can trade shots. Don't retreat after every graze.
         if ((hero.get("hp") or 0) >= 0.85 * hero["hp_max"]
                 and minimum <= _distance(origin, threat["pos"]) <= reach):
             return None
-    elif any(minimum <= _distance(origin, e["pos"]) <= reach for e in enemies):
+    elif reach and any(in_basic_range(profile, origin, e["pos"]) and not e.get("stealth")
+                       and (not e.get("flying") or profile.get("can_hit_air")) for e in enemies):
         return None
 
-    roads = {p["path_index"]: p["waypoints"] for p in paths if p.get("active", True) and p.get("waypoints")}
-    samples = _build_sampled_paths(paths) if not threat else {}
-    best, shortest = None, 3 * speed
-    for e in ([threat] if threat else enemies):
-        if not threat and (e.get("ranged") or e.get("stealth") or e.get("lives_cost", 1) > 1
-                           or (e.get("flying") and not profile.get("can_hit_air"))
-                           or (not reach and not (profile.get("melee_dmg_avg") and e.get("blocked")))):
+    joining = not threat and not reach
+    if threat:
+        targets = [threat]
+    else:
+        targets = [e for e in enemies if not e.get("ranged") and not e.get("stealth")
+                   and e.get("lives_cost", 1) <= 1 and (not e.get("flying") or profile.get("can_hit_air"))
+                   and (reach or (profile.get("melee_dmg_avg") and e.get("blocked") and not e.get("death_explosion")))]
+    if not targets:
+        return None
+
+    fire = attack_ellipses(towers)
+    samples = _build_sampled_paths(paths)
+    rallies = rally_points(towers) if reach and not threat else {}
+    blocks = [e["pos"] for e in enemies if e.get("blocked")] if reach and not threat else []
+    best = best_score = None
+    for p in candidates:
+        travel = math.hypot(p["x"] - origin["x"], p["y"] - origin["y"])
+        seconds = _travel_seconds(profile, travel)
+        if travel < 32 or seconds is None:
             continue
-        for p in roads.get(e.get("path_index"), [])[1:-1]:
-            if p.get("ni", 0) <= (e.get("node_index") or math.inf):
+        cover = covering_towers(fire, p["x"], p["y"])
+        if not cover:
+            continue
+        score = (sum(in_basic_range(profile, p, q) for q in rallies.values()),
+                 sum(in_basic_range(profile, p, q) for q in blocks), -seconds, -travel)
+        if best_score is not None and score <= best_score:
+            continue
+        # Only a melee hero joining an existing block may step close to its target.
+        close = [other for other in enemies if _distance(p, other["pos"]) <= _safe_distance(other)]
+        if close and (not joining or len(close) > 1):
+            continue
+        if threat and any(other.get("death_explosion") and
+                          _ellipse_dist(p["x"], p["y"], *project_enemy_lead_pos(other, samples, seconds))
+                          <= _safe_distance(other) for other in enemies):
+            continue
+        for e in targets:
+            if close and close[0] is not e:
                 continue
-            travel = math.hypot(p["x"] - origin["x"], p["y"] - origin["y"])
-            if not 32 <= travel < shortest:
+            if "path_index" in p and (p["path_index"] != e.get("path_index")
+                                      or p.get("ni", 0) <= (e.get("node_index") or math.inf)):
                 continue
-            # Only a melee hero joining an existing block may step close to the target.
-            joining = not threat and not reach
-            if any(_distance(p, other["pos"]) <= _safe_distance(other)
-                   for other in enemies if not joining or other is not e):
+            if not threat and not _attack_window(p, e, enemies, samples, seconds, reach, minimum):
                 continue
-            cover = covering_towers(fire, p["x"], p["y"])
-            if not cover or (not threat and not _attack_window(p, e, enemies, samples, travel / speed, reach, minimum)):
-                continue
-            shortest = travel
+            best_score = score
             best = {"reason": "ranged_pressure" if threat else "idle_xp", "enemy_id": e["id"], "covered_by": cover,
                     "order": {"cmd": "move_hero", "hero_id": hero["id"], **pick(p, "x", "y")}}
+            break
     return best
 
 
@@ -131,13 +183,14 @@ def position_hint(state: dict[str, Any], topology: dict[str, Any], actions: list
     if not pressure:
         for hero in heroes:
             if _can_train(hero, enemies):
-                return _hero_spot(hero, enemies, paths, attack_ellipses(towers), None)
+                if hint := _hero_spot(hero, enemies, paths, towers, None):
+                    return hint
         return None
 
     threats = {e["id"]: e for e in enemies if e.get("ranged_range")}
     for hero in heroes:
         if threat := threats.get(hero.get("ranged_threat_id")):
-            if hint := _hero_spot(hero, enemies, paths, attack_ellipses(towers), threat):
+            if hint := _hero_spot(hero, enemies, paths, towers, threat):
                 return hint
     for t in towers:
         threat = threats.get(t.get("ranged_threat_id"))

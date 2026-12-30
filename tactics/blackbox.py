@@ -29,7 +29,7 @@ LOSS_EVENTS: dict[str, tuple[str, tuple[str, ...]]] = {
 
 def _hero_snapshot(hero: dict[str, Any]) -> dict[str, Any]:
     out = pick(hero, "id", "template_name", "level", "xp", "xp_pct", "hp", "hp_max", "state", "pos",
-                "is_clone", "xp_stalled_sec")
+                "is_clone", "xp_stalled_sec", "no_contact_sec", "recent_support")
     active = [
         pick(s, "name", "ready", "cooldown_remaining") for s in hero.get("skills") or []
         if s.get("kind") == "active" and ("ready" in s or "cooldown_remaining" in s)
@@ -311,9 +311,17 @@ class BlackboxRecorder:
             return
         moment = {"wave": wave, "tick": battle["tick"], "tick_ts": now}
         for h in state.get("heroes") or []:
+            if h.get("is_clone") or h.get("dead") or h.get("id") is None:
+                continue
+            # Keep the largest directly sampled bridge reading. Never add up
+            # separate stops or infer inactivity from time between snapshots.
+            contact_gap = h.get("no_contact_sec") or 0
+            key = ("HERO_NO_CONTACT", h["id"])
+            if contact_gap >= 12 and contact_gap > self._observations.get(key, {}).get("duration_sec", 0):
+                self._observations[key] = {"kind": key[0], **moment, "hero_id": h["id"],
+                                           "duration_sec": contact_gap, **pick(h, "state", "recent_support")}
             gap = h.get("xp_stalled_sec")
-            if (not gap or h.get("is_clone") or h.get("dead") or h.get("id") is None
-                    or not (h.get("progression") or {}).get("can_level_in_stage")):
+            if not gap or not (h.get("progression") or {}).get("can_level_in_stage"):
                 continue
             key = ("HERO_XP_STALLED", h["id"])
             if gap > self._observations.get(key, {}).get("duration_sec", 0):
