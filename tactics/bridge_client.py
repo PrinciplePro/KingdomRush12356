@@ -179,8 +179,10 @@ class KRBridgeClient:
 
     def get_state(self, allow_wave_peek: bool = False, *, tower_details: bool = False,
                   holder_id: str | int | None = None, poll_epoch: int | None = None,
-                  cards_only: bool = False) -> dict[str, Any]:
+                  cards_only: bool = False, purchase_probe: bool = False) -> dict[str, Any]:
         params: dict[str, Any] = {"allow_wave_peek": bool(allow_wave_peek)}
+        if purchase_probe:
+            params["purchase_probe"] = True
         if poll_epoch is not None:
             params["poll_epoch"] = poll_epoch
         if tower_details:

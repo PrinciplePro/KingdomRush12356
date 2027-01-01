@@ -90,6 +90,117 @@
    "description": "Slot 3 only. Configure auto-pause triggers (pause_on supports wave_start, new_enemy_type, leak_danger, hero_died, hero_ready, hero_level_up, life_lost, tower_blocked, tower_destroyed, next_wave_ready, path_activated, build_complete). All default on except hero_level_up and build_complete. Explicit pause_on replaces defaults. next_wave_ready stops once per skull flag after wave 1 starts. Check the preview and call early if safe and clear, or let threats thin out. Avoid short polling for flags or position_hint. leak_danger warns at leak_danger_nodes / leak_danger_eta and escalates at leak_critical_nodes / leak_critical_eta (nodes OR estimated seconds). Nodes default to 30/10 per battle and persist within it. ETA defaults to 5/2 s per execute. For fliers warning also uses aa_window_sec until last tower coverage. Critical uses exit ETA. Zero disables that timer, leak_critical_eta=0 alone disables both. Unpause battle to advance up to max_seconds of simulation time, and block until a trigger, battle outcome, cutscene end, or popup occurs. Returns the fresh observe digest, incremental events, stop_reason, and attribution.",
    "input_schema": {
     "$defs": {
+     "PowerPurchase": {
+      "additionalProperties": false,
+      "properties": {
+       "cmd": {
+        "const": "buy_tower_power",
+        "type": "string"
+       },
+       "holder_id": {
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9_]+$",
+        "type": "string"
+       },
+       "max_price": {
+        "default": 2147483647,
+        "maximum": 2147483647,
+        "minimum": 0,
+        "type": "integer"
+       },
+       "power": {
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9_]+$",
+        "type": "string"
+       }
+      },
+      "required": [
+       "holder_id",
+       "cmd",
+       "power"
+      ],
+      "title": "PowerPurchase",
+      "type": "object"
+     },
+     "PurchaseQueue": {
+      "additionalProperties": false,
+      "properties": {
+       "items": {
+        "items": {
+         "discriminator": {
+          "mapping": {
+           "build_tower": "#/$defs/TowerPurchase",
+           "buy_tower_power": "#/$defs/PowerPurchase",
+           "upgrade_tower": "#/$defs/TowerPurchase"
+          },
+          "propertyName": "cmd"
+         },
+         "oneOf": [
+          {
+           "$ref": "#/$defs/TowerPurchase"
+          },
+          {
+           "$ref": "#/$defs/PowerPurchase"
+          }
+         ]
+        },
+        "maxItems": 16,
+        "minItems": 1,
+        "type": "array"
+       },
+       "reserve_gold": {
+        "default": 0,
+        "maximum": 2147483647,
+        "minimum": 0,
+        "type": "integer"
+       },
+       "type": {
+        "const": "purchase_queue",
+        "type": "string"
+       }
+      },
+      "required": [
+       "type",
+       "items"
+      ],
+      "title": "PurchaseQueue",
+      "type": "object"
+     },
+     "TowerPurchase": {
+      "additionalProperties": false,
+      "properties": {
+       "cmd": {
+        "enum": [
+         "build_tower",
+         "upgrade_tower"
+        ],
+        "type": "string"
+       },
+       "holder_id": {
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9_]+$",
+        "type": "string"
+       },
+       "max_price": {
+        "default": 2147483647,
+        "maximum": 2147483647,
+        "minimum": 0,
+        "type": "integer"
+       },
+       "template": {
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9_]+$",
+        "type": "string"
+       }
+      },
+      "required": [
+       "holder_id",
+       "cmd",
+       "template"
+      ],
+      "title": "TowerPurchase",
+      "type": "object"
+     },
      "TowerUnblock": {
       "additionalProperties": false,
       "properties": {
@@ -203,11 +314,25 @@
      "standing_orders": {
       "anyOf": [
        {
-        "description": "This execute only. Unblock clickable towers at isolated tower_blocked stops. Other reasons or timed blocks hand back paused. Returns a standing_orders report.",
+        "description": "This execute only, at most one of each type. tower_unblock requires tower_blocked. purchase_queue buys FIFO at menu prices, keeping reserve_gold unspent. Omit gold_trigger when queuing. Use exact holder strings and menu templates or powers. Explicit build_complete and unowned stops hand back. Clicks precede purchases. 32 actions and 8 resumes total. Returns executed, remaining, resumes and handoff. If head_unconfirmed, inspect before reordering.",
         "items": {
-         "$ref": "#/$defs/TowerUnblock"
+         "discriminator": {
+          "mapping": {
+           "purchase_queue": "#/$defs/PurchaseQueue",
+           "tower_unblock": "#/$defs/TowerUnblock"
+          },
+          "propertyName": "type"
+         },
+         "oneOf": [
+          {
+           "$ref": "#/$defs/TowerUnblock"
+          },
+          {
+           "$ref": "#/$defs/PurchaseQueue"
+          }
+         ]
         },
-        "maxItems": 1,
+        "maxItems": 2,
         "type": "array"
        },
        {

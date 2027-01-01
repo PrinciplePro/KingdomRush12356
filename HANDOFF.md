@@ -1,15 +1,35 @@
 # HANDOFF.md — Kingdom Rush tactical companion
 
-**2026-12-31 working tree** · [Safety and contribution rules](AGENTS.md) · [Source and test index](CONTEXT_MAP.md#where-to-look)
+**2027-01-01 · P1 accepted · P2 purchase queue planned** · [Safety and contribution rules](AGENTS.md) · [Source and test index](CONTEXT_MAP.md#where-to-look)
 
 ## Start here
 
-- The local branch was `main` at `a73e4f1` during this review. Hero activity and movement changes are in that commit. Leak alerts, air defense, tower geometry, the map and parallel-track warnings were present as **uncommitted** changes. Run `git status --short --branch` before continuing. A fresh checkout of that commit alone will lack these changes.
-- Five files were still untracked. Keep [air.lua](adapters/love2d_common/air.lua) alongside `bridge_core.lua` and `tower_cards.lua`. The bridge loads `air.lua` at startup. Preserve `tests/test_air_defense.py`, `tests/test_leak_alerts.py`, `tests/test_tower_geometry.py` and `tests/test_partial_paths.py` with their matching implementation.
-- **193 tests passed** across all three titles. A read-only KR1 Slot 3 check also reached the running game. [Verification](#verification) distinguishes that sample from the offline results and lists outstanding live checks.
-- The next live check is to confirm that the client exposes the updated `inspect` description and to exercise a known partial-coverage case on a disposable Slot 3 run. No further scoring work is scheduled.
+1. Run `git status --short` first in `D:\My Coding\KingdomRush12356`. Preserve the actual working tree. Commit `438e172` contains the P0 analysis, P1 implementation, tests and approved tool snapshot. Later commits may include this handoff. No checkout or reset is needed.
+2. **P1 is accepted and frozen.** Read [Standing orders](#standing-orders) and the [code map](CONTEXT_MAP.md#standing-orders). The user wants the next coding conversation to implement the [P2 purchase queue](P2_PURCHASE_QUEUE.md) using the five-step plan after approval. No P2 implementation is present at this handoff.
+3. **P2 is offline only.** Use the project virtual environment and the three read-only LuaJIT fixtures. Do not launch, connect to or advance the live game, touch saves or Steam files, write to the gameplay sandbox, edit prompts or SOPs, or start P3. The launch and gameplay sections below are references for a separately authorized session.
+4. Preserve a new copy of all working snapshots before editing. [Verification](#verification) describes the approval gate. Stop after presenting exact candidate diffs. Prior approval covered the P1 snapshot only.
 
-## What changed
+## Standing orders
+
+The design is **方案 B-轻**. The AI chooses each goal and target. A local executor can carry out a bounded, explicitly authorized sequence while the native game is paused. Every `execute` returns control to the AI and ends the authorization. The four MCP tools remain `observe`, `inspect`, `act` and `execute`.
+
+| Milestone | Evidence and decision |
+| --- | --- |
+| P0 historical KR1 L10–L12 | 527 decisions, 524 nonterminal stops, 700 commands. Of 114 candidates, 86 were purchase-only (18/20/48 by level) and 28 unblock-only. All 5 labeled conflicts were detected. These are potential savings from past actions. [Baseline script](scripts/standing_orders_baseline.py) and [regressions](tests/test_standing_orders_baseline.py) preserve the counting rules. |
+| P1 first smoke | KR1 L12 Slot 3 produced 22 `UNSETTLED` handoffs at the first tower. Native clicks had been accepted while the tower was still visibly blocked. Waiting out the animation with paused microsteps would delay leak protection. |
+| P1 fix and acceptance | Confirm a legal click transition, detached proxy and native release animation. Track the same blocker through fresh state reads. Resume on the final click tick. [Native tests](tests/test_standing_orders_lua.py) cover Vez'nan, JT, timeouts, staggered locks and timed locks across all three titles. **226/226 offline tests passed.** |
+| P1 live retest | KR1 L12 campaign, difficulty 3, Slot 3. All 31 clickable stops recovered, including 30 multi-tower stops and 12 eight-tower stops. 190 unique blockers, 570 clicks, 31 resumes. All 12 eight-tower stops resumed with four clear and four releasing. The last 13 non-clickable towers with hidden GUI produced `unsafe_pause`, zero clicks and zero resumes. Last observation was paused at tick 53430, 20/20 lives, no outcome. Treat this as historical evidence only. |
+
+**Decisions to carry forward**
+
+- Preserve P1-only behavior including strict settlement, one burst per blocker, `MAX_ACTIONS=32`, `MAX_CLICKS=10` and `MAX_RESUMES=8`. A shared implementation can evolve for combined orders while P1-only behavior stays covered by its tests.
+- All 31 remaining budgets matched native receipts. Call #94 handled 28 towers and four resumes in exactly 3600 ticks over 60 seconds. The user accepted call #66's single extra 60 Hz tick as frame-boundary rounding. No follow-up on #66.
+- No `board_changed`, `resume_limit`, `UNSETTLED` or `early_stopped` occurred on retest. No live click overlapped a level-up. Preserve the existing failure and handoff rules. Only offline tests exercised some of these boundaries.
+- Local evidence is optional. Git ignores `runs/`. On the original machine see `runs/p0_p1_01a2cfb8/baseline.jsonl`, `runs/p1_kr1_l12_20270101_2025/report.md`, `runs/p1_releasing_01a2cfb8/verification.md` and `runs/p1_l12_retest_20270101_2124/report.md` with `stops.csv`, `clicks.csv` and `budgets.csv`. Earlier reports describe their own test stage. No access to those files or the external sandbox is needed for P2.
+
+## Earlier geometry and combat work
+
+The P0/P1/P2-A/P2-B labels in this section belong to the older **route coverage** work. The new P2 concerns purchases. The geometry scoring decision remains closed.
 
 | Area | Current behavior and evidence |
 | --- | --- |
@@ -38,7 +58,7 @@ The corrected geometry also recovered short intersections in KR1 L09, L11 and L1
 .\.venv\Scripts\python.exe -m mcp_bridge.server --data-dir "D:\My Coding\AI-GamePlay-Sandbox\KingdomRushPlay"
 ```
 
-Restart the game through Steam after Lua changes. Restart the MCP process after Python changes and refresh the client's tool list. Check that `inspect` mentions `partial_paths` and the bridge’s raw `get_state` includes `paths[].start_node` in battle. The bridge version `0.9.0` alone cannot identify these changes. The client seen during this review still had older tool help.
+For a future approved live check, restart the game through Steam after Lua changes. Restart the MCP process after Python changes and refresh the client's tool list. Verify the actual tool schema and Lua capabilities. The bridge version `0.9.0` alone cannot identify the installed changes. The P1 retest used a separate repository-local data directory to isolate its evidence from normal gameplay.
 
 ## Gameplay workspace
 
@@ -61,17 +81,21 @@ Restart the game through Steam after Lua changes. Restart the MCP process after 
 
 ## Verification
 
-From the repository root, use the project environment. This review used Python 3.15.2 x64, MCP 2.4.1 and Pillow 13.0.0. The first command runs the full suite. The second ran 47 of those tests covering geometry, alerts, air defense and heroes. All 47 passed.
+From the repository root use the project environment. The accepted P1 baseline passed 226 full and 36 focused tests, with no skipped tests in the full run. The P2 suite will add tests. Record actual counts, failures and skips.
 
 ```powershell
 .\.venv\Scripts\python.exe -B -m unittest discover -s tests
-.\.venv\Scripts\python.exe -B -m unittest tests.test_tower_geometry tests.test_partial_paths tests.test_leak_alerts tests.test_air_defense tests.test_hero_activity tests.test_hero_positions
+.\.venv\Scripts\python.exe -B -m unittest tests.test_standing_orders tests.test_standing_orders_lua tests.test_batch2
 ```
 
-- **Offline suite.** All 193 passed on 2026-12-31, including local LuaJIT fixtures for all three games, loopback protocol checks and the four-tool interface. `tests.test_batch3b.Batch3B.test_observe_bytes_l02_campaign` pins L02 wave-zero UTF-8 text without notes or overlay at 5,376 / 9,939 / 8,126 bytes for KR1/2/3.
+- **Snapshots.** The 19 reviewed files cover six responses per title (`idle`, `busy`, `card`, `writes`, `errors`, `tool_text`) and [mcp_tools.json](tests/snapshots/mcp_tools.json). The approved P1 schema addition of 38 lines is already included. Its full file SHA-256 at P1 acceptance was `CB77753A08A31CD1101C2DC72974BD501DF9216C65851B9BEBF4D138BB42D8E6`. The release-animation fix changed zero snapshots.
+- **Approval gate.** Freeze the actual working files at task start. Put `KR_SNAPSHOT_OUT` in a separate, fresh, existing system-temp directory. Run the full suite. [snapshots.py](tests/support/snapshots.py) still compares candidates to the reviewed files and truncates failure output at 80 lines. Compare the two directories independently, including added and removed files. Show complete diffs and wait. Only after explicit approval replace the named files, clear the temporary variable and rerun the full suite.
+
+### Earlier verification
+
+- The 2026-12-31 suite passed 193 tests, including local LuaJIT fixtures for all three games, loopback protocol checks and the four-tool interface. `tests.test_batch3b.Batch3B.test_observe_bytes_l02_campaign` pins L02 wave-zero UTF-8 text without notes or overlay at 5,376 / 9,939 / 8,126 bytes for KR1/2/3.
 - **Earlier geometry validation.** Complete centerlines matched native nodes in 13 stages. The separate P2-A check covered L01–L10 in each title. Of 2,563 center-covered tower/option and route combinations, 316 showed a bypass. All 398 holders across 124 paths matched the independent check. These counts measure geometry only. Local, ignored reports are `runs/geometry_01a2c9d9/verification.md` and `runs/p2a_01a2c9d9/verification.md`.
-- **Snapshots.** The 19 reviewed files cover six responses per title (`idle`, `busy`, `card`, `writes`, `errors`, `tool_text`) and `mcp_tools.json`. Relative to each phase's starting working tree, P0–P1 changed nine files (`idle`, `busy` and `tool_text` for each game). P2-A changed only the `inspect` description in `mcp_tools.json`. Earlier changes also appear in `git diff` against HEAD.
-- For future changes, [snapshots.py](tests/support/snapshots.py) writes candidates when `KR_SNAPSHOT_OUT` points to a fresh existing directory under the system temporary directory. Tests still compare against the reviewed files and truncate printed diffs at 80 lines. Review full files against the starting worktree, show the exact diff, get approval, copy only approved files, clear the variable and rerun.
+- **Geometry snapshots.** Geometry P0–P1 changed nine files (`idle`, `busy` and `tool_text` for each game). Geometry P2-A changed only the `inspect` description in `mcp_tools.json`.
 - **Live read-only sample.** On 2026-12-31 a Slot 3 KR1 L03 bridge returned 318 and 264 center nodes with `start_node` 9 and 8. A paused same-epoch poll retained paths. Filtered T2 and T7 reads each returned three build cards with per-path coverage in local analysis. Neither sample triggered a parallel-track warning.
 - **Still unverified live.** Positive parallel-track warnings, path omission during a moving poll, KR2/3 behavior on this revision and a complete gameplay write/restart cycle remain outside this read-only sample. Run [smoke_phase3.py](scripts/smoke_phase3.py) only in a prepared disposable KR3 Slot 3 battle. It places orders and restarts the level. Keep its default temporary output away from real gameplay notes. `smoke_phase1b.py` also writes and restarts. The older `smoke_phase1a.py` opts into wave peek and changes pause state.
 

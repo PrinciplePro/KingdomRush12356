@@ -423,7 +423,21 @@ function BridgeCore.create(config)
 		return true, nil, nil, g
 	end
 
+	-- Internal wakeups last one run segment. No queue or purchase authority
+	-- persists here. Retain only which wakeups owned the observed stop.
+	local function end_queue_wait()
+		local wait = M.tracker.queue_wait
+		if wait then
+			M.auto_pause.gold_threshold = 0
+			if wait.borrowed then M.auto_pause.build_complete = false end
+			M.tracker.queue_wait = nil
+		end
+		return wait
+	end
+
 	function M.reset_tracker(reason)
+		end_queue_wait()
+		M.tracker.queue_stop = nil
 		for k, v in pairs(LEAK_DEFAULTS) do M.auto_pause[k] = v end
 		M.tracker.battle_key = nil
 		M.tracker.last_wave_number = 0
@@ -468,6 +482,9 @@ function BridgeCore.create(config)
 		)
 	end
 
+	-- Exists only from guard_purchase to the return of that synchronous handler.
+	local purchase
+
 	-- Runs up to max_ticks synchronous simulation ticks without toggling store.paused (so auto-pause never misfires).
 	local function pulse_sim_ticks(g, max_ticks, done_fn)
 		local sim = g.simulation
@@ -484,6 +501,8 @@ function BridgeCore.create(config)
 			store.dt = dt
 			store.ts = (finite_num(store.ts) or 0) + dt
 			sim:do_tick()
+			-- A later, unrelated change must not cancel an unexplained debit or credit.
+			if purchase and store.player_gold ~= purchase.balance then purchase.invalid = true end
 			ticks = ticks + 1
 			if done_fn and done_fn() then
 				return ticks, true
@@ -3510,6 +3529,34 @@ function BridgeCore.create(config)
 	-- Native Battle Signal Registration & Telemetry Polling
 	-- ============================================================
 
+	-- Track the wallet at each native debit/credit boundary. Never infer a
+	-- reward from a positive remainder or write an adjustment to the store.
+	local function expect_debit(target)
+		local p = purchase
+		if p.target or type(target) ~= "table" or p.store.player_gold ~= p.balance then
+			p.invalid = true
+			return
+		end
+		p.target = target
+		p.balance = p.balance - p.price
+	end
+
+	local function enemy_income(e, amount, credited)
+		local p = purchase
+		if not p then return end
+		local gold = type(e) == "table" and type(e.enemy) == "table" and finite_num(e.enemy.gold)
+		if not credited then amount = gold end
+		if not gold or amount ~= gold or amount < 0 or amount % 1 ~= 0
+			or p.store.entities[e.id] ~= e or p.seen[e]
+			or p.store.player_gold ~= p.balance + (credited and amount or 0) then
+			p.invalid = true
+			return
+		end
+		p.seen[e] = true
+		p.income = p.income + amount
+		p.balance = p.balance + amount
+	end
+
 	local function register_battle_signals()
 		if M.signals_registered then
 			return
@@ -3527,7 +3574,18 @@ function BridgeCore.create(config)
 			sig.register(name, fn)
 		end
 
-		-- Fired by systems.lua goal_line P#45 L1478 right before store.lives = clamp(lives - e.enemy.lives_cost)
+		-- KR1–3 systems.lua:797 emits the replacement pair before charging
+		-- the build template, upgrade or blocked holder at line 809.
+		bind_sig("tower-upgraded", function(new, old)
+			if purchase and old == purchase.source then expect_debit(new) end
+		end)
+
+		-- health:1141–1142 credits the wallet first. goal_line:1478–1480
+		-- signals first, then credits the same enemy.gold without a kill signal.
+		bind_sig("got-enemy-gold", function(e, amount)
+			enemy_income(e, amount, true)
+		end)
+
 		bind_sig("enemy-reached-goal", function(e)
 			local ok, err = pcall(function()
 				local g = get_live_game()
@@ -3535,6 +3593,7 @@ function BridgeCore.create(config)
 					return
 				end
 				local store = g.store
+				enemy_income(e, nil, false)
 				local lives_before = finite_num(store.lives) or 0
 				local cost = (type(e) == "table" and type(e.enemy) == "table" and finite_num(e.enemy.lives_cost)) or 1
 				local lives_after = math.max(0, lives_before - cost)
@@ -3708,16 +3767,22 @@ function BridgeCore.create(config)
 
 	-- Polls telemetry events (lives delta fallback, wave transitions, path activation, build completion,
 	-- tower blocking/destruction, hero death/revive, next-wave readiness) and evaluates all auto-pause triggers.
-	local function poll_events_and_auto_pause(g)
+	local function poll_events_and_auto_pause(g, settling)
 		if M._microstep_depth > 0 then
 			return
 		end
 		if not is_in_active_battle(g) then
+			end_queue_wait()
 			M.tracker.life_lost_pending = nil
 			M.tracker.tower_destroyed_pending = nil
 			return
 		end
 		local store = g.store
+		local wait = M.tracker.queue_wait
+		if wait and (store.paused or get_active_slot_idx() ~= 3 or is_notification_open(g) or is_pause_menu_open(g)) then
+			end_queue_wait()
+			wait = nil
+		end
 
 		-- Fallback lives-drop telemetry (handles multi-life drops if signal wasn't fired)
 		local cur_lives = finite_num(store.lives)
@@ -3876,7 +3941,7 @@ function BridgeCore.create(config)
 								level = finite_num(e.tower.level),
 							}
 							push_event("build_complete", detail, g)
-							if not build_complete_hit then
+							if not build_complete_hit and (not wait or not wait.borrowed or wait.holder == hk) then
 								build_complete_hit = detail
 							end
 						end
@@ -3997,7 +4062,7 @@ function BridgeCore.create(config)
 		if not M.auto_pause.enabled or get_active_slot_idx() ~= 3 then
 			return
 		end
-		if store.paused == true then
+		if store.paused == true and not settling then
 			-- Paused actions can remove or disable a threat. Release stale
 			-- latches without consuming any alert before resume.
 			if M.auto_pause.leak_danger and next(M.tracker.leak_tracks) and store.entities then
@@ -4008,7 +4073,7 @@ function BridgeCore.create(config)
 		end
 
 		local now_tick_ts = finite_num(store.tick_ts) or 0
-		if M.tracker.was_paused or M.tracker.run_start_tick_ts == nil then
+		if not settling and (M.tracker.was_paused or M.tracker.run_start_tick_ts == nil) then
 			M.tracker.run_start_tick_ts = now_tick_ts
 			M.tracker.was_paused = false
 		end
@@ -4018,6 +4083,14 @@ function BridgeCore.create(config)
 		local trigger_reason, trigger_detail, others
 		local function hit(reason, detail)
 			if not detail then return false end
+			if settling then
+				-- Native settlement ticks can expose a leak even without a
+				-- signal. Preserve the original pause and veto further writes.
+				local conflicts = M.tracker.other_pause_reasons or {}
+				conflicts[#conflicts + 1] = reason
+				M.tracker.other_pause_reasons = conflicts
+				return false
+			end
 			if not trigger_reason then
 				trigger_reason, trigger_detail = reason, detail
 				return true
@@ -4041,7 +4114,7 @@ function BridgeCore.create(config)
 		hit("hero_level_up", cfg.hero_level_up and hero_level_up_hit)
 
 		if (cfg.new_enemy_type or cfg.leak_danger) and type(store.entities) == "table" then
-			local consume_edges = not trigger_reason
+			local consume_edges = not settling and not trigger_reason
 			local best_leak = cfg.leak_danger and poll_leaks(store, path_db, cfg)
 			local new_type = nil
 
@@ -4089,7 +4162,9 @@ function BridgeCore.create(config)
 
 		hit("next_wave_ready", cfg.next_wave_ready and next_wave_ready_hit)
 		hit("build_complete", cfg.build_complete and build_complete_hit)
-		if gold_thresh > 0 and M.tracker.gold_threshold_armed and cur_gold >= gold_thresh
+		-- Zero stays disabled for ordinary callers. A quoted free purchase
+		-- with zero reserve still needs one guarded wakeup.
+		if (gold_thresh > 0 or (wait and wait.funds)) and M.tracker.gold_threshold_armed and cur_gold >= gold_thresh
 			and hit("gold_threshold", { gold = cur_gold, threshold = gold_thresh }) then
 			M.tracker.gold_threshold_armed = false
 		end
@@ -4100,6 +4175,7 @@ function BridgeCore.create(config)
 		end
 
 		if trigger_reason then
+			M.tracker.queue_stop = end_queue_wait()
 			store.paused = true
 			M.tracker.was_paused = true
 			M.tracker.other_pause_reasons = others
@@ -4396,6 +4472,8 @@ function BridgeCore.create(config)
 			game = get_game_id(),
 			screen = get_screen_name(),
 			in_battle = in_battle,
+			guarded_purchases = params.purchase_probe == true and true or nil,
+			simulation_ts = params.purchase_probe == true and g and finite_num(g.store.tick_ts) or nil,
 			active_slot_idx = slot_idx,
 			slot_1_protected = (slot_idx == 1),
 			paused = (g and type(g.store) == "table" and g.store.paused == true) or false,
@@ -4522,15 +4600,101 @@ function BridgeCore.create(config)
 
 	-- A Python observation cannot lock the game thread. Recheck the observed
 	-- stop at the write boundary, only for explicitly guarded requests.
-	local function matches_pause(g, guard, stepping)
-		local lap = M.tracker.last_auto_pause
+	local function matches_frame(g, guard, stepping)
 		return type(guard) == "table" and guard.epoch == M.event_log.epoch
 			and g.store.paused == true and (stepping or g.store.tick == guard.tick)
 			and get_active_slot_idx() == 3 and g == get_live_game() and is_in_active_battle(g)
 			and guard.event_seq == M.event_log.next_seq - 1
-			and lap and lap.tick == guard.pause_tick and lap.reason == "tower_blocked"
-			and not M.tracker.other_pause_reasons and not is_notification_open(g)
-			and not is_pause_menu_open(g) and not is_gui_hidden(g)
+			and not is_notification_open(g) and not is_pause_menu_open(g) and not is_gui_hidden(g)
+			and (not guard.purchase_queue or (guard.lives == g.store.lives
+				and M.tracker.battle_key == make_battle_key(g.store)))
+	end
+
+	local function same_reasons(observed)
+		local actual = M.tracker.other_pause_reasons or {}
+		if type(observed) ~= "table" or #observed ~= #actual then return false end
+		for i,reason in ipairs(actual) do
+			if observed[i] ~= reason then return false end
+		end
+		return true
+	end
+
+	local function matches_pause(g, guard, stepping)
+		local lap = M.tracker.last_auto_pause
+		if not matches_frame(g, guard, stepping) or not lap or lap.tick ~= guard.pause_tick then return false end
+		if guard.purchase_queue ~= true then
+			return lap.reason == "tower_blocked" and not M.tracker.other_pause_reasons
+		end
+		local stop = M.tracker.queue_stop
+		if not stop or lap.reason ~= guard.reason or stop.funds ~= guard.gold_stop
+			or stop.borrowed ~= guard.build_stop or stop.unblock ~= guard.unblock then return false end
+		local function owns(reason)
+			return (reason == "gold_threshold" and stop.funds)
+				or (reason == "build_complete" and stop.borrowed)
+				or (reason == "tower_blocked" and guard.unblock == true and M.auto_pause.tower_blocked)
+		end
+		if not owns(lap.reason) then return false end
+		if not same_reasons(guard.other_pause_reasons) then return false end
+		local blocked = lap.reason == "tower_blocked"
+		for _,reason in ipairs(M.tracker.other_pause_reasons or {}) do
+			if not owns(reason) then return false end
+			if reason == "tower_blocked" then blocked = true end
+		end
+		return not guard.tower_id or blocked
+	end
+
+	-- Re-read the exact menu, entity and rank even on a resume. A holder
+	-- identifies a location, not permission to act on a replacement entity.
+	local function matches_head(store, head)
+		if type(head) ~= "table" or type(head.holder_id) ~= "string" then return false end
+		local e = store.entities[head.id]
+		if not e or not e.tower or e.tower.holder_id ~= head.holder_id or e.template_name ~= head.template_name
+			or e.tower.blocked or e.tower.destroy or e.tower.sell or e.tower.upgrade_to then return false end
+		if head.build_name then
+			return e.tower.type == "build_animation" and e.build_name == head.build_name
+		end
+		if e.tower.type == "build_animation" or e.tower.level ~= head.level
+			or not finite_num(head.price) or head.price < 0 or not finite_num(head.max_price)
+			or head.price > head.max_price or not finite_num(head.reserve_gold) or head.reserve_gold < 0 then
+			return false
+		end
+		local tower = serialize_tower(e, store)
+		local options
+		if head.cmd == "build_tower" and tower.is_holder and not tower.blocked and head.action == "tw_upgrade" then
+			options = tower.build_options
+		elseif head.cmd == "upgrade_tower" and ((tower.is_holder and tower.blocked and head.action == "tw_unblock")
+			or (not tower.is_holder and head.action == "tw_upgrade")) then
+			options = tower.upgrade_options
+		elseif head.cmd == "buy_tower_power" and not tower.is_holder and head.action == "upgrade_power" then
+			options = tower.power_options
+		else
+			return false
+		end
+		for _,opt in ipairs(options) do
+			if opt.action == head.action and opt.price == head.price then
+				if head.cmd == "buy_tower_power" then
+					if opt.power == head.power and opt.level == head.power_level and not opt.maxed then return true end
+				elseif opt.template == head.template and opt.target_template == head.target_template
+					and not is_tower_locked(store, opt.template, opt.target_template) then
+					return true
+				end
+			end
+		end
+		return false
+	end
+
+	local function queue_wait(store, guard)
+		local head = guard.head
+		if head ~= nil and not matches_head(store, head) then return nil end
+		local building = head ~= nil and head.build_name ~= nil
+		local funds = head ~= nil and not building
+		local borrowed = building and not M.auto_pause.build_complete
+		local threshold = funds and head.price + head.reserve_gold or 0
+		if guard.borrow_build ~= borrowed or guard.build_complete ~= (building or M.auto_pause.build_complete)
+			or threshold ~= guard.gold_threshold or not finite_num(store.player_gold)
+			or (funds and not guard.initial and store.player_gold >= threshold) then return nil end
+		return {funds=funds, borrowed=borrowed, holder=building and head.holder_id or nil,
+			unblock=guard.unblock == true}
 	end
 
 	local function handle_set_paused(params)
@@ -4553,18 +4717,33 @@ function BridgeCore.create(config)
 			if type(guard) ~= "table" or params.paused or guard.epoch ~= M.event_log.epoch or is_notification_open(g) then
 				return err_resp("STALE_PAUSE", "Battle or UI changed before advance")
 			end
-			if not guard.initial then
+			if guard.purchase_queue == true or not guard.initial then
 				local remaining = finite_num(guard.max_run_seconds)
-				if not matches_pause(g, guard) or not remaining or remaining <= 0
+				local initial = guard.initial == true and not M.tracker.last_auto_pause
+					and not M.tracker.other_pause_reasons and matches_frame(g, guard)
+				if not (initial or (not guard.initial and matches_pause(g, guard))) or not remaining or remaining <= 0
 					or remaining > M.auto_pause.max_run_seconds then
 					return err_resp("STALE_PAUSE", "Stop or remaining time changed before resume")
 				end
-				-- Commit the reduced budget and consume this stop atomically.
+				if guard.purchase_queue == true then
+					local wait = queue_wait(store, guard)
+					if not wait then return err_resp("STALE_PAUSE", "Queue target or quote changed before advance") end
+					-- Commit the switches, budget and unpause in this one handler.
+					-- Re-arm even an unchanged threshold (including a fresh call).
+					M.tracker.queue_wait = wait
+					M.tracker.gold_threshold_armed = true
+					M.auto_pause.gold_threshold = guard.gold_threshold
+					M.auto_pause.build_complete = guard.build_complete
+					if wait.holder then M.tracker.constructing_holders[wait.holder] = guard.head.build_name end
+				end
 				M.auto_pause.max_run_seconds = remaining
 				M.tracker.last_auto_pause = nil
 				M.tracker.other_pause_reasons = nil
 			end
+		else
+			end_queue_wait()
 		end
+		M.tracker.queue_stop = nil
 		store.paused = params.paused
 		if not params.paused then
 			M.tracker.run_start_tick_ts = finite_num(store.tick_ts) or 0
@@ -4597,6 +4776,21 @@ function BridgeCore.create(config)
 		if params.guard_epoch ~= nil and (params.guard_epoch ~= M.event_log.epoch or is_notification_open(g)) then
 			return err_resp("STALE_PAUSE", "Battle or UI changed before configuration")
 		end
+		local guard = params.queue_guard
+		if guard then
+			local lap = M.tracker.last_auto_pause or {}
+			if not matches_frame(g, guard) or guard.previous_reason ~= lap.reason or guard.previous_tick ~= lap.tick
+				or not same_reasons(guard.previous_others) or (not guard.take_block and not matches_head(g.store, guard.head)) then
+				return err_resp("STALE_PAUSE", "Battle frame or queue head changed before configuration")
+			end
+			if guard.take_block and (lap.reason ~= "tower_blocked" or lap.tick ~= g.store.tick or params.clear_last
+				or not finite_num(g.store.tick_ts)
+				or not guard.unblock or not params.tower_blocked or M.tracker.other_pause_reasons) then
+				return err_resp("STALE_PAUSE", "Initial tower block is no longer isolated")
+			end
+		end
+		end_queue_wait()
+		M.tracker.queue_stop = guard and guard.take_block and {funds=false, borrowed=false, unblock=true} or nil
 		local bool_fields = {
 			"enabled",
 			"wave_start",
@@ -4664,7 +4858,11 @@ function BridgeCore.create(config)
 			M.tracker.other_pause_reasons = nil
 		end
 
-		if is_in_active_battle(g) and not g.store.paused then
+		if guard and guard.take_block then
+			-- No initial unpause here. Settlement polls must charge only this
+			-- invocation's click/purchase ticks, starting at the inherited stop.
+			M.tracker.run_start_tick_ts = g.store.tick_ts
+		elseif is_in_active_battle(g) and not g.store.paused then
 			M.tracker.run_start_tick_ts = finite_num(g.store.tick_ts) or 0
 			M.tracker.was_paused = false
 		end
@@ -4692,6 +4890,26 @@ function BridgeCore.create(config)
 			return nil
 		end
 		return by_type[e.tower.level]
+	end
+
+	local function guard_purchase(g, params, cmd, price)
+		local guard = params.pause_guard
+		if guard == nil then return nil end
+		local head = type(guard) == "table" and guard.head
+		if not matches_pause(g, guard) or guard.purchase_queue ~= true or type(head) ~= "table"
+			or head.build_name or cmd ~= head.cmd or params.holder_id ~= head.holder_id
+			or params.tower_id ~= head.id or params.template ~= head.template or params.power ~= head.power
+			or price ~= head.price or not matches_head(g.store, head) then
+			return err_resp("STALE_PAUSE", "Purchase target, price or stop changed")
+		end
+		if g.store.player_gold < price + head.reserve_gold then
+			return err_resp("INSUFFICIENT_GOLD", "Purchase would spend reserved gold")
+		end
+		if g.store.player_gold ~= guard.gold then
+			return err_resp("STALE_PAUSE", "Balance changed before purchase")
+		end
+		purchase = {store=g.store, source=g.store.entities[head.id], price=price,
+			balance=guard.gold, income=0, seen={}}
 	end
 
 	local function handle_build_tower(params)
@@ -4764,6 +4982,8 @@ function BridgeCore.create(config)
 		local old_x = type(e.pos) == "table" and e.pos.x or nil
 		local old_y = type(e.pos) == "table" and e.pos.y or nil
 
+		local refused = guard_purchase(g, params, "build_tower", matched_price)
+		if refused then return refused end
 		e.tower.upgrade_to = matched_arg
 		emit_signal("tower-built", e)
 
@@ -4905,6 +5125,8 @@ function BridgeCore.create(config)
 		local old_x = type(e.pos) == "table" and e.pos.x or nil
 		local old_y = type(e.pos) == "table" and e.pos.y or nil
 
+		local refused = guard_purchase(g, params, "upgrade_tower", chosen.price)
+		if refused then return refused end
 		e.tower.upgrade_to = chosen.action_arg
 		emit_signal("tower-built", e)
 
@@ -4987,8 +5209,11 @@ function BridgeCore.create(config)
 			})
 		end
 
+		local refused = guard_purchase(g, params, "buy_tower_power", cost)
+		if refused then return refused end
 		p.level = cur_level + 1
 		p.changed = true
+		if purchase then expect_debit(e) end
 		store.player_gold = gold_before - cost
 		e.tower.spent = (finite_num(e.tower.spent) or 0) + cost
 		emit_signal("tower-power-upgraded", e, params.power)
@@ -5864,6 +6089,7 @@ function BridgeCore.create(config)
 		local target_holder_id = info.target_holder_id
 		local guard = params.pause_guard
 		if guard ~= nil and (not matches_pause(g, guard) or info.kind ~= "tower_unblock"
+			or (guard.purchase_queue and (guard.unblock ~= true or guard.holder_id ~= target_holder_id))
 			or guard.tower_id ~= target_tower_id) then
 			return err_resp("STALE_PAUSE", "Tower or stop changed before click")
 		end
@@ -6421,8 +6647,15 @@ function BridgeCore.create(config)
 		local store = g and g.store
 		local gold_before = store and finite_num(store.player_gold)
 		local ok, resp = pcall(handler, req.params)
+		local payment = purchase
+		purchase = nil
 		if not ok then
 			resp = err_resp("INTERNAL_ERROR", tostring(resp))
+		end
+		local guard = type(req.params) == "table" and req.params.pause_guard
+		if resp.ok and store and type(guard) == "table" and guard.purchase_queue and req.cmd ~= "set_paused" then
+			local checked, failure = pcall(poll_events_and_auto_pause, g, true)
+			if not checked then resp = err_resp("INTERNAL_ERROR", tostring(failure)) end
 		end
 		if store then
 			-- Timestamp each command on the simulation thread, including failed
@@ -6434,6 +6667,20 @@ function BridgeCore.create(config)
 				gold_before = gold_before, gold_after = finite_num(store.player_gold),
 			}
 			if resp.ok then
+				if payment then
+					local data = resp.data
+					if payment.income > 0 then
+						receipt.gold_income = payment.income
+						-- Tower handlers measure net spend. Power already reports
+						-- the direct debit made before its script tick.
+						if req.cmd ~= "buy_tower_power" then data.cost = data.cost + payment.income end
+					end
+					if payment.invalid or not payment.target or not data.tower
+						or store.entities[data.tower.id] ~= payment.target
+						or receipt.gold_after ~= payment.balance or data.cost ~= payment.price then
+						data.settled = false
+					end
+				end
 				if receipt.gold_after and receipt.gold_after < M.auto_pause.gold_threshold then
 					M.tracker.gold_threshold_armed = true
 				end

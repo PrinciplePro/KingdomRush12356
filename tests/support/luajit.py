@@ -5,7 +5,8 @@ from __future__ import annotations
 import ctypes
 import json
 import zipfile
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +28,12 @@ GAMES = ("kr1", "kr2", "kr3")
 
 def run_luajit(dll_path: Path, exe_path: Path, source: str, preloads: Iterable[tuple[str, str]] = ()) -> str:
     """Return the script's string result. `_REAL_JSON` is the game's own lib/json.lua."""
+    with _vm(dll_path, exe_path, preloads) as run:
+        return run(source)
+
+
+@contextmanager
+def _vm(dll_path: Path, exe_path: Path, preloads: Iterable[tuple[str, str]]) -> Iterator[Callable[..., str]]:
     lua = ctypes.CDLL(str(dll_path))
     lua.luaL_newstate.restype = ctypes.c_void_p
     lua.luaL_openlibs.argtypes = [ctypes.c_void_p]
@@ -37,6 +44,8 @@ def run_luajit(dll_path: Path, exe_path: Path, source: str, preloads: Iterable[t
     lua.lua_tolstring.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_size_t)]
     lua.lua_tolstring.restype = ctypes.c_char_p
     lua.lua_setfield.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_char_p]
+    lua.lua_settop.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    lua.lua_pushlstring.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t]
     lua.lua_close.argtypes = [ctypes.c_void_p]
     globals_index = -10002
 
@@ -65,9 +74,17 @@ def run_luajit(dll_path: Path, exe_path: Path, source: str, preloads: Iterable[t
                 lua.lua_setfield(L, globals_index, b"_PRELOAD_FN")
                 load(f"package.preload[{name!r}] = _PRELOAD_FN; _PRELOAD_FN = nil".encode(), "=preload_reg")
                 check(lua.lua_pcall(L, 0, 0, 0), f"Lua preload error in {member}")
-        load(source.encode("utf-8"), "=kr_test")
-        check(lua.lua_pcall(L, 0, 1, 0), "Lua runtime error")
-        return top().decode("utf-8")
+        def run(source: str, line: str | None = None) -> str:
+            load(source.encode("utf-8"), "=kr_test")
+            if line is not None:
+                wire = line.encode("utf-8")
+                lua.lua_pushlstring(L, wire, len(wire))
+            check(lua.lua_pcall(L, int(line is not None), 1, 0), "Lua runtime error")
+            result = top().decode("utf-8")
+            lua.lua_settop(L, 0)
+            return result
+
+        yield run
     finally:
         lua.lua_close(L)
 
@@ -172,8 +189,7 @@ require("constants")
     )
 
 
-def run_native(gid: str, script: str) -> Any:
-    """Real desktop VM, entity templates, menus and scripts. No game boot or storage access."""
+def _fixture(gid: str) -> tuple[Path, Path, str]:
     adapter, dll, exe = {
         "kr1": (KR1_ADAPTER, KR1_LUA_DLL, KR1_EXE),
         "kr2": (KR2_ADAPTER, KR2_LUA_DLL, KR2_EXE),
@@ -192,7 +208,24 @@ P.paths = {}
 require("sound_db").queue = function() end
 simulation = { queue_insert_entity = function() end }
 """
+    return dll, exe, preamble
+
+
+def run_native(gid: str, script: str) -> Any:
+    """Real desktop VM, entity templates, menus and scripts. No game boot or storage access."""
+    dll, exe, preamble = _fixture(gid)
     return json.loads(run_luajit(dll, exe, preamble + script, build_full_game_preloads(gid, exe)))
+
+
+@contextmanager
+def native_exchange(gid: str, setup: str) -> Iterator[Callable[[str], str]]:
+    """One offline battle across real NDJSON requests. Pass each line as data to the fixture's exchange function."""
+    dll, exe, preamble = _fixture(gid)
+    with _vm(dll, exe, build_full_game_preloads(gid, exe)) as run:
+        # Load the shipped dispatcher before the shared test preamble installs
+        # its stub. Purchase receipts depend on the native reward signals.
+        run('require("hump.signal")\n' + preamble + BATTLE + PATHS + setup)
+        yield lambda line: run("return exchange(...)", line)
 
 
 BATTLE = """

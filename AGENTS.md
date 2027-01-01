@@ -2,12 +2,16 @@
 
 Read [HANDOFF.md](HANDOFF.md) for the current working tree and verification status. Use [CONTEXT_MAP.md](CONTEXT_MAP.md) to find the owning code, native evidence and regression tests.
 
+For standing orders, start with [the accepted baseline](HANDOFF.md#standing-orders), [the implementation map](CONTEXT_MAP.md#standing-orders) and the [P2 purchase queue brief](P2_PURCHASE_QUEUE.md). The user accepted P1. The P2 milestone ends at offline verification and snapshot review. Leave gameplay, P3, the external sandbox, startup prompts and SOPs alone during this milestone.
+
 ## 1. Scope and interfaces
 
 - Support **KR1** (`246420`), **KR2 Frontiers** (`458710`) and **KR3 Origins** (`816340`). Keep scope minimal. KR4/KR5 adapters or speculative abstractions require explicit user approval.
 - Keep title-specific glue in `adapters/kr1/`, `adapters/kr2/` and `adapters/kr3/`. Shared Lua lives in `adapters/love2d_common/`. Shared Python lives in `tactics/` and `mcp_bridge/`. Only loopback NDJSON on `127.0.0.1:18770` connects Python to the game. The MCP client uses stdio.
 - Keep `heroes` and `abilities` as arrays, including empty rosters, clones, spells, reinforcements and hero ultimates. Derive legal `build_options`, `upgrade_options` and `power_options` from runtime menus, locks and entity state. Preserve string holder IDs and leading zeros. Never hardcode tower enums.
 - Expose exactly four gameplay tools. `observe` summarizes the live board compactly. `inspect` provides targeted read-only detail. `act` submits allowlisted native orders and stops on the first error. `execute` advances to a stop and returns a fresh digest. Never expose `run_lua`, arbitrary Lua, shell commands, raw memory access or gold/HP edits.
+- Only explicit, strictly validated `execute(standing_orders=...)` entries can authorize automatic actions. Keep all authority local to that call. Return a report, expire the orders on every exit and never infer a strategy. Omitted, null and empty orders must preserve the legacy calls, payloads and blackbox format.
+- Preserve P1 `tower_unblock` behavior, `MAX_RESUMES=8` and strict `UNSETTLED` handling. Check the primary and all simultaneous pause reasons before acting. An unowned reason or emergency vetoes **all** automatic actions and resume. Use the native pause and receipt guards for each write. Never pulse extra simulation ticks to wait for animations.
 - Default to blind play, observed evidence, post-battle attribution, stage notes and retry. Keep `allow_wave_peek=False`. Only an explicit opt-in to `inspect(target="waves", allow_wave_peek=True)` may expose the wave table. Never use unseen waves to seed advice, observed enemies or notes.
 - Keep tower comparisons in `inspect(target="tower", holder_id=...)`. Preserve the single centerline in `state.paths`. Keep parallel-track checks in Lua tower detail and omit empty warnings. See [coverage semantics](CONTEXT_MAP.md#tower-coverage).
 
@@ -26,6 +30,7 @@ Read [HANDOFF.md](HANDOFF.md) for the current working tree and verification stat
 ## 4. Engineering and verification
 
 - **Plan first.** Before writing code in any phase, present a plan of at most five lines and wait for user approval.
+- A handoff records scope and history. Approval comes from the user. If the user explicitly approves the previously presented plan in the new conversation, follow that plan. Snapshot replacement and live gameplay each require separate approval for this milestone.
 - Verify Lua symbols, table keys, file paths and behavior against local binaries or runtime evidence. Keep each change small and single-purpose. Inspect `git status --short` first and preserve unrelated working-tree changes.
 - Validate the game screen, outcome, UI gates, IDs, gold, cooldowns and terrain for each native command. Preserve explicit restart handling and structured errors such as `NOT_IN_BATTLE`, `SLOT_1_PROTECTED`, `SLOT_3_REQUIRED`, `NO_ACTIVE_SLOT`, `INSUFFICIENT_GOLD` and `INVALID_TARGET`.
 - Never swallow errors with a bare `except:` or ignored `pcall` result. Retry reads only. A missing write receipt leaves settlement unknown.

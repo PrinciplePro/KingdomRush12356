@@ -19,7 +19,7 @@ from tactics.bridge_client import (
     DEFAULT_PORT,
     KRBridgeClient,
 )
-from tactics.executor import Executor, StandingOrders, validate_orders
+from tactics.executor import Executor, StandingOrders, TowerUnblock, validate_orders
 from tactics.notes import (
     NoteCorruptedError,
     append_adjustments,
@@ -30,6 +30,7 @@ from tactics.notes import (
     update_note_from_analysis,
 )
 from tactics.positioning import rally_points
+from tactics.purchases import PurchaseQueue
 from tactics.topology import (
     _build_sampled_paths,
     analyze_tower_topology,
@@ -826,6 +827,7 @@ class TacticalSession:
         hero_low_hp: float | None,
         leak_thresholds: dict[str, float | None],
         guard_epoch: int | None = None,
+        queue_guard: dict | None = None,
     ) -> dict[str, Any]:
         """Configure the bridge and return the settings to record with the run."""
         # ETA overrides apply to this advance only. Preserve the old explicit
@@ -851,6 +853,9 @@ class TacticalSession:
         else:
             # The epoch is a one-shot precondition, never a persistent pause switch.
             params = {key: value for key, value in options.items() if value is not None}
+            if queue_guard:
+                params["queue_guard"] = queue_guard
+                params["clear_last"] = not queue_guard.get("take_block")
             configured = self._call_bridge("request", "configure_auto_pause", {**params, "guard_epoch": guard_epoch})
             if configured.get("guarded_pause") is not True:
                 raise BridgeCommandError("GUARD_UNAVAILABLE", "Reload the Lua bridge before using standing orders")
@@ -878,11 +883,13 @@ class TacticalSession:
             return "battle_changed"
         return None
 
-    def _wait_for_stop(self, deadline: float, *, started_gui_hidden: bool, poll_epoch: int | None) -> tuple[dict[str, Any], str]:
+    def _wait_for_stop(self, deadline: float, *, started_gui_hidden: bool, poll_epoch: int | None,
+                       purchase_probe: bool = False) -> tuple[dict[str, Any], str]:
         """Poll until the battle stops. Always returns the frame that stopped it."""
+        probe = {"purchase_probe": True} if purchase_probe else {}
         while time.monotonic() < deadline:
             time.sleep(self.poll_interval)
-            st = self._call_bridge("get_state", allow_wave_peek=False, poll_epoch=poll_epoch)
+            st = self._call_bridge("get_state", allow_wave_peek=False, poll_epoch=poll_epoch, **probe)
             reason = self._stop_reason(st)
             if reason is not None:
                 return st, reason
@@ -902,22 +909,35 @@ class TacticalSession:
 
         st = self._call_bridge("get_state", allow_wave_peek=False)
         self._require_slot3(st)
+        if purchase_probe and (st.get("paused") or self._stop_reason(st)):
+            return st, "watchdog_timeout"
         if st.get("in_battle") and self._extract_battle_key(st) == self._battle_key:
             self._call_bridge("set_paused", True)
             st = self._call_bridge("get_state", allow_wave_peek=False)
         return st, "watchdog_timeout"
 
-    def _order_write(self, executor: Executor, state: dict, cmd: str, params: dict) -> None:
+    def _order_write(self, executor: Executor, state: dict, cmd: str, params: dict) -> dict | None:
         """Send exactly once. Even a lost reply belongs in the blackbox."""
         self._require_slot3(state)
         response = {}
         error = None
+        purchase = cmd in ("build_tower", "upgrade_tower", "buy_tower_power")
         try:
             if cmd == "set_paused":
                 response = self._call_bridge("set_paused", False, pause_guard=params["pause_guard"])
             else:
                 response = self._call_bridge("request", cmd, params)
+            if purchase:
+                executor.queue.unconfirmed = True
             executor.accept(cmd, response)
+            if purchase:
+                fresh = self._call_bridge("get_state", allow_wave_peek=False, purchase_probe=True)
+                self._require_slot3(fresh)
+                if self._extract_battle_key(fresh) != self._battle_key:
+                    error = "UNSETTLED"
+                else:
+                    executor.confirm_purchase(fresh, response)
+                return fresh
         except BridgeCommandError as exc:
             error = exc.code
             if isinstance(exc.detail, dict) and not response:
@@ -926,29 +946,48 @@ class TacticalSession:
         except (BridgeConnectionError, BridgeProtocolError):
             # Keep the original exception until _keep_run_on_error has saved
             # the interrupted run. The caller must see the unknown settlement.
-            error = executor.handoff = "RECEIPT_UNAVAILABLE"
+            if purchase and response:
+                error = "UNSETTLED"  # Native receipt available, final board read failed.
+            else:
+                error = executor.handoff = "RECEIPT_UNAVAILABLE"
+                if purchase:
+                    executor.queue.unconfirmed = True
             raise
         finally:
             if self._recorder is not None:
                 if error == "RECEIPT_UNAVAILABLE":
                     response = {**response, "settlement": "unknown"}
                 receipt = response.get("receipt")
+                recorded = {k: v for k, v in params.items() if k != "pause_guard"}
+                trigger = state["last_auto_pause"]
+                if executor.queue:
+                    guard = params["pause_guard"]
+                    if guard["other_pause_reasons"]:
+                        trigger = dict(trigger, other_pause_reasons=guard["other_pause_reasons"])
+                    if cmd == "set_paused":
+                        for key in ("gold_threshold", "build_complete", "borrow_build", "max_run_seconds"):
+                            recorded[key] = guard[key]
+                    if purchase:
+                        response = {**response, "expected_cost": guard["head"]["price"]}
                 self._recorder.record_action(
-                    cmd, {k: v for k, v in params.items() if k != "pause_guard"},
+                    cmd, recorded,
                     ok=error is None, tick=state["battle"]["tick"], wave=state["battle"].get("wave_group_number"),
                     error_code=error, receipt=receipt if isinstance(receipt, dict) else None,
-                    result=response, trigger=state["last_auto_pause"],
+                    result=response, trigger=trigger,
                 )
 
     def _advance_to_stop(
         self, deadline: float, initial: dict, executor: Executor | None,
     ) -> tuple[dict, str]:
+        probe = {"purchase_probe": True} if executor and executor.queue else {}
         while True:
             state, reason = self._wait_for_stop(
                 deadline, started_gui_hidden=bool(initial.get("gui_hidden")), poll_epoch=initial.get("event_epoch"),
+                **probe,
             )
             if executor is None:
                 return state, reason
+            cold = False
             while True:
                 terminal = self._stop_reason(state)
                 if terminal or reason in ("watchdog_timeout", "cutscene_ended"):
@@ -961,11 +1000,22 @@ class TacticalSession:
                 step = executor.next_step(state, reason)
                 if step is None:
                     return state, (state.get("last_auto_pause") or {}).get("reason") or reason
-                self._order_write(executor, state, *step)
+                if step[0] == "buy_tower_power" and not cold:
+                    # Re-enter all the stop and quote checks with the targeted card.
+                    state = self._call_bridge("get_state", allow_wave_peek=False, tower_details=True,
+                                              cards_only=True, holder_id=step[1]["holder_id"], **probe)
+                    cold = True
+                    continue
+                if cold and self._recorder is not None:
+                    self._recorder.record_poll(state)
+                cold = False
+                if executor.queue and time.monotonic() >= deadline:
+                    return state, "watchdog_timeout"
+                fresh = self._order_write(executor, state, *step)
                 if step[0] == "set_paused":
                     break
                 # Preserve the caller's event cursor until the actual handoff.
-                state = self._call_bridge("get_state", allow_wave_peek=False)
+                state = fresh or self._call_bridge("get_state", allow_wave_peek=False, **probe)
 
     def execute(
         self,
@@ -994,13 +1044,19 @@ class TacticalSession:
                 "leak_critical_eta": leak_critical_eta,
             },
         }
+        orders = validate_orders(standing_orders)
+        queue = next((o for o in orders or () if isinstance(o, PurchaseQueue)), None)
+        if queue and gold_trigger is not None:
+            raise BridgeCommandError("INVALID_PARAMS", "purchase_queue cannot be combined with gold_trigger")
         self._check_execute_args(max_sec, triggers, **settings)
-        order = validate_orders(standing_orders)
-        if order is None:
+        if orders is None:
             return self._advance(max_sec, triggers, settings, include_map, watchdog_override, None)
-        executor = Executor(order)
-        if "tower_blocked" not in triggers or not 0 < max_sec <= MAX_EXECUTE_SECONDS:
+        unblock = next((o for o in orders if isinstance(o, TowerUnblock)), None)
+        if not 0 < max_sec <= MAX_EXECUTE_SECONDS:
+            raise BridgeCommandError("INVALID_PARAMS", "Standing orders require a finite time budget")
+        if unblock and "tower_blocked" not in triggers:
             raise BridgeCommandError("INVALID_PARAMS", "tower_unblock requires tower_blocked and a finite time budget")
+        executor = Executor(unblock, queue, build_complete="build_complete" in triggers)
         # A reconnect may be a different process even with the same numeric epoch.
         self._retry_reads = False
         try:
@@ -1024,9 +1080,10 @@ class TacticalSession:
     ) -> tuple[dict[str, Any], Path | None]:
 
         # Pre-flight battle gate check
-        st_pre = self._call_bridge("get_state", allow_wave_peek=False)
+        probe = {"purchase_probe": True} if executor and executor.queue else {}
+        st_pre = self._call_bridge("get_state", allow_wave_peek=False, **probe)
         self._require_slot3(st_pre)
-        st_pre, _, attr_pre = self._sync_state_and_events(state=st_pre)
+        st_pre, events_pre, attr_pre = self._sync_state_and_events(state=st_pre)
         if not st_pre.get("in_battle") or (executor and (st_pre.get("battle") or {}).get("game_outcome") is not None):
             if (st_pre.get("battle") or {}).get("game_outcome") is not None:
                 extra = {"stop_reason": "game_outcome"}
@@ -1046,22 +1103,39 @@ class TacticalSession:
             raise BridgeCommandError("NOTIFICATION_OPEN", "In-game notification/tutorial popup is open; dismiss it first")
 
         epoch = st_pre.get("event_epoch")
+        initial_guard = {"epoch": epoch, "initial": True}
         if executor:
             if type(epoch) is not int:
                 raise BridgeCommandError("GUARD_UNAVAILABLE", "Missing battle epoch")
             settings["guard_epoch"] = epoch
+            if executor.queue:
+                initial_guard = executor.initial_guard(st_pre, max_sec)
+                if isinstance(initial_guard, str):
+                    return self._build_observe_payload(
+                        st_pre, events_pre, attr_pre, include_map=include_map,
+                        extra={"stop_reason": initial_guard, "standing_orders": executor.report(initial_guard)},
+                    )
+                prior = st_pre.get("last_auto_pause") or {}
+                settings["queue_guard"] = dict(
+                    initial_guard, previous_reason=prior.get("reason"), previous_tick=prior.get("tick"),
+                    previous_others=st_pre.get("other_pause_reasons") or [],
+                )
         config = self._arm_auto_pause(max_sec, triggers, **settings)
         self._running_config = config
         if executor:
-            config["standing_orders"] = [executor.order.model_dump()]
+            config["standing_orders"] = [executor.unblock.model_dump()] if executor.unblock else []
+            if executor.queue:
+                config["standing_orders"].append(dict(type="purchase_queue", items=executor.queue.remaining(),
+                                                       reserve_gold=executor.queue.order.reserve_gold))
             self._require_slot3(st_pre)
             start_wall = time.monotonic()
-            try:
-                started = self._call_bridge("set_paused", False, pause_guard={"epoch": epoch, "initial": True})
-            except (BridgeConnectionError, BridgeProtocolError):
-                executor.handoff = "RECEIPT_UNAVAILABLE"
-                raise
-            executor.start(started, max_sec)
+            if not initial_guard.get("take_block"):
+                try:
+                    started = self._call_bridge("set_paused", False, pause_guard=initial_guard)
+                except (BridgeConnectionError, BridgeProtocolError):
+                    executor.handoff = "RECEIPT_UNAVAILABLE"
+                    raise
+                executor.start(started, max_sec)
         else:
             self._call_bridge("set_paused", False)
             start_wall = time.monotonic()
@@ -1079,6 +1153,8 @@ class TacticalSession:
         st_final, new_events, attribution = self._sync_state_and_events(
             state=st, execution=(config, stop_reason),
         )
+        if initial_guard.get("take_block") and st_final.get("event_epoch") == epoch:
+            new_events = events_pre + new_events
         if stop_reason == "pause_menu_open":
             raise BridgeCommandError("PAUSE_MENU_OPEN", "Native ESC pause menu opened during execute()")
         if stop_reason == "watchdog_timeout":

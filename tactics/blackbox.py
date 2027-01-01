@@ -397,8 +397,11 @@ class BlackboxRecorder:
             else:
                 # An older slot-only receipt has no unambiguous ability ID.
                 self._windows = {k: v for k, v in self._windows.items() if k == "gold"}
-        if (receipt.get("gold_before") is not None and receipt.get("gold_after") is not None
-                and receipt["gold_after"] < receipt["gold_before"]):
+        # A confirmed purchase interrupts idle gold even if a simultaneous
+        # bounty offsets the entire debit.
+        paid = trigger is not None and ok and "gold_income" in receipt and type(result.get("cost")) is int and result["cost"] > 0
+        if paid or (type(receipt.get("gold_before")) in (int, float) and type(receipt.get("gold_after")) in (int, float)
+                    and receipt["gold_after"] < receipt["gold_before"]):
             self._windows.pop("gold", None)
         purchase = {}
         if ok and cmd == "buy_tower_power" and result.get("new_level") == 1 and result.get("settled") is True:
@@ -414,6 +417,7 @@ class BlackboxRecorder:
             automatic = {
                 "source": "standing_order", "trigger_reason": trigger["reason"], "trigger_tick": trigger["tick"],
                 "receipt": receipt or None,
+                **pick(trigger, "other_pause_reasons"),
                 **pick(result, "clicks_applied", "target_holder_id", "target_tower_blocked", "target_tower_releasing",
                        "still_clickable", "early_stopped", "paused"),
             }
