@@ -370,7 +370,7 @@ def _leak_summary(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         fact["max_idle_gold"] = max(fact["max_idle_gold"], row.get("max_idle_gold", row.get("idle_gold", 0)))
         fact["flying"] |= bool(row.get("flying"))
         _merge_observed_stats(fact, row, ("armor", "magic_armor"))
-        for ability in row.get("unused_abilities_seen") or row.get("ready_abilities") or []:
+        for ability in row.get("unused_abilities_seen", row.get("ready_air_abilities", row.get("ready_abilities"))) or []:
             if ability not in fact["unused_abilities_seen"]:
                 fact["unused_abilities_seen"].append(ability)
     return sorted(index.values(), key=lambda x: (x["wave"], -x["occurrences"], x["template_name"]))

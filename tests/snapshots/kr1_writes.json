@@ -156,6 +156,7 @@
      "blocked": false,
      "build_options": [],
      "can_be_sold": true,
+     "can_hit_air": false,
      "can_rally": true,
      "constructing": false,
      "holder_id": "5",
@@ -190,6 +191,7 @@
       {
        "action": "tw_upgrade",
        "affordable": true,
+       "can_hit_air": false,
        "place": 5,
        "price": 160,
        "rally_range": 145,
@@ -355,9 +357,15 @@
   "reply": {
    "data": {
     "ability": {
+     "can_hit_air": true,
      "cooldown_remaining": 60,
      "cooldown_total": 60,
      "disabled": false,
+     "fall": {
+      "radius": 60,
+      "speed": 450,
+      "top": 768
+     },
      "id": "power_1",
      "kind": "spell",
      "mode": "cooldown",
@@ -397,6 +405,7 @@
   "reply": {
    "data": {
     "ability": {
+     "can_hit_air": false,
      "cooldown_remaining": 60,
      "cooldown_total": 60,
      "disabled": false,
@@ -442,9 +451,15 @@
     "code": "ABILITY_COOLDOWN",
     "detail": {
      "ability": {
+      "can_hit_air": true,
       "cooldown_remaining": 60,
       "cooldown_total": 60,
       "disabled": false,
+      "fall": {
+       "radius": 60,
+       "speed": 450,
+       "top": 768
+      },
       "id": "power_1",
       "kind": "spell",
       "mode": "cooldown",
@@ -541,6 +556,7 @@
       {
        "action": "tw_upgrade",
        "affordable": true,
+       "can_hit_air": true,
        "place": 1,
        "price": 70,
        "range": 140,
@@ -550,6 +566,7 @@
       {
        "action": "tw_upgrade",
        "affordable": true,
+       "can_hit_air": false,
        "place": 2,
        "price": 70,
        "rally_range": 145,
@@ -559,6 +576,7 @@
       {
        "action": "tw_upgrade",
        "affordable": true,
+       "can_hit_air": true,
        "place": 3,
        "price": 100,
        "range": 140,
@@ -568,6 +586,7 @@
       {
        "action": "tw_upgrade",
        "affordable": true,
+       "can_hit_air": false,
        "place": 4,
        "price": 125,
        "range": 160,
@@ -634,6 +653,7 @@
      "blocked": false,
      "build_options": [],
      "can_be_sold": true,
+     "can_hit_air": true,
      "can_rally": false,
      "constructing": false,
      "holder_id": 91,
@@ -714,6 +734,7 @@
      "blocked": false,
      "build_options": [],
      "can_be_sold": false,
+     "can_hit_air": false,
      "can_rally": false,
      "constructing": false,
      "holder_id": 92,
@@ -815,6 +836,7 @@
      "blocked": false,
      "build_options": [],
      "can_be_sold": false,
+     "can_hit_air": false,
      "can_rally": false,
      "constructing": false,
      "holder_id": 93,
@@ -849,6 +871,7 @@
      "special_options": [
       {
        "action": "point_tower",
+       "can_hit_air": true,
        "cooldown_total": 19,
        "menu_action": "tw_point",
        "needs_point": true,

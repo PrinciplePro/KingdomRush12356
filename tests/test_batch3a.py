@@ -400,7 +400,7 @@ class TestSessionBatch3A(unittest.TestCase):
         for k, v in second.items():
             self.assertEqual(payload["actions"][1][k], v)
         self.assertEqual(payload["actions"][2]["error_code"], "TOWER_BUSY")
-        expected = dict(args, leak_danger_nodes=None, effective={"leak_danger_nodes": 30})
+        expected = dict(args, leak_danger_nodes=None, leak_danger_eta=None, effective={"leak_danger_nodes": 30})
         self.assertEqual(payload["execute_configs"], [expected])
         warn, terminal = payload["decisions"]
         self.assertEqual(warn["other_pause_reasons"], ["gold_threshold"])

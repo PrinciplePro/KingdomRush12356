@@ -10,7 +10,7 @@ import statistics
 from collections import deque
 from typing import Any
 
-from tactics.common import tower_slot
+from tactics.common import pick, tower_slot
 
 DEFAULT_TOWER_RANGE = 160.0
 DEFAULT_RALLY_RANGE = 140.0
@@ -71,6 +71,11 @@ def _build_sampled_paths(paths: list[dict[str, Any]], step_px: float = 12.0) -> 
         wps = p.get("waypoints") or []
         if pi > 0 and wps:
             sampled[pi] = _sample_polyline(wps, step_px=step_px)
+            tail = float(p.get("remaining_after_path_px") or 0)
+            if tail and sampled[pi]:
+                for sp in sampled[pi]:
+                    sp["to_exit"] += tail
+                    sp["frac"] = sp["s"] / (sampled[pi][-1]["s"] + tail)
     return sampled
 
 
@@ -170,11 +175,13 @@ def _count_spatial_components(cells: set[tuple[int, int]], max_chebyshev_gap: in
     return components
 
 
-def attack_ellipses(towers: list[dict[str, Any]]) -> list[tuple[str, float, float, float]]:
+def attack_ellipses(towers: list[dict[str, Any]], *, air_only: bool = False) -> list[tuple[str, float, float, float]]:
     # Actual attack ellipses only. A holder's planning radius and a barrack's
     # rally radius never contribute fire, even if they cover the same road.
     fire = []
     for tower in towers:
+        if air_only and tower.get("can_hit_air") is not True:
+            continue
         origin = tower.get("fire_origin")
         pos = origin or tower.get("pos") or {}
         radius = float((origin.get("range") if origin else tower.get("attack_range")) or 0)
@@ -189,6 +196,40 @@ def attack_ellipses(towers: list[dict[str, Any]]) -> list[tuple[str, float, floa
 
 def covering_towers(fire, x: float, y: float, aspect: float = DEFAULT_ELLIPSE_ASPECT) -> list[str]:
     return [slot for slot, cx, cy, radius in fire if _ellipse_dist(x, y, cx, cy, aspect) <= radius]
+
+
+def _air_coverage(towers, paths, sampled, aspect):
+    """Approximate main-road coverage by automatic basic attacks, not DPS or kill probability."""
+    fire = attack_ellipses(towers, air_only=True)
+    links = {p["path_index"]: p["next_path_index"] for p in paths if p.get("next_path_index")}
+    segments = {}
+    for pi, road in sampled.items():
+        slots = set()
+        last, gap, length = [], None, 0.0
+        for point in road:
+            hits = covering_towers(fire, point["x"], point["y"], aspect)
+            if hits:
+                slots.update(hits)
+                length += point["seg_len"]
+                last, gap = hits, point["to_exit"]
+        segments[pi] = slots, last, gap, length
+    coverage = {}
+    for start in segments:
+        pi, seen, slots = start, set(), set()
+        last, gap, length = [], None, 0.0
+        while pi in segments and pi not in seen:
+            seen.add(pi)
+            local, hits, distance, covered = segments[pi]
+            slots.update(local)
+            length += covered
+            if hits:
+                last, gap = hits, distance
+            pi = links.get(pi)
+        coverage[str(start)] = {
+            "towers": sorted(slots), "covered_px": round(length, 1),
+            "last_towers": last, "exit_gap_px": round(gap, 1) if gap is not None and pi is None else None,
+        }
+    return coverage
 
 
 def _walk_covered_road(
@@ -327,6 +368,7 @@ def analyze_tower_topology(
 
         by_holder[holder_key] = {
             "holder_id": t.get("holder_id"),
+            **({"can_hit_air": t["can_hit_air"]} if "can_hit_air" in t else {}),
             "tower_id": t.get("id"),
             "effective_range": round(atk_range, 1),
             "covered_paths": covered_paths,
@@ -371,6 +413,7 @@ def analyze_tower_topology(
             str(pi): round(samples[-1]["s"], 1) if samples else 0.0 for pi, samples in sampled_paths.items()
         },
         "choke_holders": choke_holders,
+        "air_coverage": _air_coverage(towers, paths, sampled_paths, aspect),
         "towers": by_holder,
     }
 
@@ -411,21 +454,39 @@ def analyze_tower_upgrade_ranges(
     gold: float | None = None,
     aspect: float = DEFAULT_ELLIPSE_ASPECT,
     sampled_paths: dict[int, list[dict[str, float]]] | None = None,
+    rallies: dict[str, dict] | None = None,
 ) -> dict[str, Any]:
     """Compute per-option affordability shortfall and multi-tier range coverage changes for `inspect(target='tower')`."""
     sp = sampled_paths if sampled_paths is not None else _build_sampled_paths(paths)
-    pos = tower.get("pos") or {}
-    has_pos = isinstance(pos, dict) and pos.get("x") is not None and pos.get("y") is not None
-    ro = tower.get("range_offset") or {}
-    cx = (float(pos["x"]) + float(ro.get("x") or 0.0)) if has_pos else 0.0
-    cy = (float(pos["y"]) + float(ro.get("y") or 0.0)) if has_pos else 0.0
+    own_slot = f"T{tower_slot(tower)}"
 
-    is_holder = bool(tower.get("is_holder"))
-    cur_range = 0.0 if is_holder else float(tower.get("attack_range") or tower.get("rally_range") or 0.0)
-    if has_pos and cur_range > 0.0:
-        cur_cov = compute_range_coverage(cx, cy, cur_range, sp, aspect=aspect)
-    else:
-        cur_cov = {"covered_paths": [], "covered_length": 0.0, "coverage_by_path": {}, "min_dist_to_exit": None}
+    def _coverage(source: dict[str, Any]) -> tuple[float, dict[str, Any]]:
+        # A rally circle still describes accessible road, but never supplies fire.
+        origin = source.get("fire_origin")
+        pos = origin or tower.get("pos") or {}
+        ro = {} if origin else source.get("range_offset", tower.get("range_offset")) or {}
+        attack = origin.get("range") if origin else source.get("attack_range") or source.get("range")
+        radius = float(attack or source.get("rally_range") or 0)
+        if source.get("is_holder") or pos.get("x") is None or pos.get("y") is None or radius <= 0:
+            return 0.0, {"covered_paths": [], "covered_length": 0.0}
+        cx, cy = pos["x"] + (ro.get("x") or 0), pos["y"] + (ro.get("y") or 0)
+        cov = compute_range_coverage(cx, cy, radius, sp, aspect=aspect)
+        if (not attack or tower.get("manual_target") or source.get("manual_target")
+                or source.get("blocked") or source.get("constructing")):
+            return radius, cov
+        # Native node hits and sampled road coverage can disagree at the ellipse edge.
+        if source.get("partial_paths"):
+            partial = [pi for pi in cov["covered_paths"] if pi in source["partial_paths"]]
+            if partial:
+                cov["partial_paths"] = partial
+        if rallies:
+            hits = [slot for slot, p in rallies.items() if slot != own_slot
+                    and _ellipse_dist(p["x"], p["y"], cx, cy, aspect) <= radius]
+            if hits:
+                cov["rallies_covered"] = sorted(hits)
+        return radius, cov
+
+    cur_range, cur_cov = _coverage(tower)
     base_paths = set(cur_cov["covered_paths"])
     base_len = float(cur_cov["covered_length"])
 
@@ -443,11 +504,8 @@ def analyze_tower_upgrade_ranges(
         for o in opts:
             price = o.get("price")
             affordable = bool(o.get("affordable"))
-            opt_range = o.get("range")
+            opt_range = o.get("range", o.get("attack_range"))
             opt_rally_range = o.get("rally_range")
-            eff_r = float(opt_range) if opt_range is not None else (
-                float(opt_rally_range) if opt_rally_range is not None else None
-            )
             item: dict[str, Any] = {
                 "template": o.get("template"),
                 "target_template": o.get("target_template") or o.get("template"),
@@ -457,12 +515,14 @@ def analyze_tower_upgrade_ranges(
             }
             if opt_range is not None:
                 item["range"] = opt_range
+            if "can_hit_air" in o:
+                item["can_hit_air"] = o["can_hit_air"]
             if opt_rally_range is not None:
                 item["rally_range"] = opt_rally_range
-            if has_pos and eff_r is not None and eff_r > 0.0:
-                cov = compute_range_coverage(cx, cy, eff_r, sp, aspect=aspect)
-                item["covered_paths"] = cov["covered_paths"]
-                item["covered_length"] = cov["covered_length"]
+            eff_r, cov = _coverage(o)
+            if eff_r > 0.0:
+                item.update(pick(cov, "covered_paths", "covered_length", "coverage_by_path",
+                                 "partial_paths", "rallies_covered"))
                 item["length_delta"] = round(cov["covered_length"] - base_len, 1)
                 new_paths = [p for p in cov["covered_paths"] if p not in base_paths]
                 if new_paths:
@@ -493,6 +553,9 @@ def analyze_tower_upgrade_ranges(
         "current_range": round(cur_range, 1) if cur_range > 0.0 else None,
         "current_covered_paths": cur_cov["covered_paths"],
         "current_covered_length": cur_cov["covered_length"],
+        **({"current_coverage_by_path": cur_cov["coverage_by_path"]} if cur_range else {}),
+        **({"current_partial_paths": cur_cov["partial_paths"]} if "partial_paths" in cur_cov else {}),
+        **pick(cur_cov, "rallies_covered"),
         "refund_gold": tower.get("refund_gold"),
         "build_options": _analyze_options(tower.get("build_options") or []),
         "upgrade_options": _analyze_options(tower.get("upgrade_options") or []),
@@ -578,7 +641,10 @@ def compute_enemy_clusters(
         hp = float(e.get("hp") or 1.0)
         lives_cost = float(e.get("lives_cost") or 1.0)
         ntg = e.get("nodes_to_goal")
+        eta = e.get("eta_sec")
         urgency = 1.6 if (ntg is not None and float(ntg) <= 20.0) else 1.0
+        if eta is not None and eta <= 5:
+            urgency = max(urgency, 1 + (5 - eta))
         weight = lives_cost * (1.0 + hp / 250.0) * urgency
         projected.append(
             {
@@ -594,6 +660,12 @@ def compute_enemy_clusters(
     if not projected:
         return []
 
+    # Keep one rescue option for a lone imminent leak even when four dense
+    # high-HP groups would win every slot on total score alone.
+    imminent = min((i for i, p in enumerate(projected)
+                    if p["enemy"].get("eta_sec") is not None and p["enemy"]["eta_sec"] <= 5
+                    and not (p["enemy"].get("blocked") or p["enemy"].get("stunned"))),
+                   key=lambda i: projected[i]["enemy"]["eta_sec"], default=None)
     # Greedy radius clustering around highest-density weighted seeds
     used: set[int] = set()
     clusters: list[dict[str, Any]] = []
@@ -609,6 +681,8 @@ def compute_enemy_clusters(
                 for j, other in enumerate(projected)
                 if j not in used and math.hypot(other["lx"] - item["lx"], other["ly"] - item["ly"]) <= cluster_radius
             ]
+            if len(clusters) == max_clusters - 1 and imminent is not None and imminent not in used and imminent not in members:
+                continue
             score = sum(projected[j]["weight"] for j in members)
             if score > best_score:
                 best_score = score
@@ -628,6 +702,12 @@ def compute_enemy_clusters(
         snap_x, snap_y = _snap_to_nearest_path(lead_x, lead_y, sampled_paths)
 
         member_enemies = [projected[j]["enemy"] for j in best_members]
+        rain = [e for e in member_enemies if e.get("rain_target")]
+        rain_hint = {}
+        if rain:
+            target = min(rain, key=lambda e: ("lead_pos" not in e["rain_target"],
+                                              e["eta_sec"] if e.get("eta_sec") is not None else math.inf))
+            rain_hint["rain_target"] = {"enemy_id": target.get("id"), **target["rain_target"]}
         ntgs = [float(e["nodes_to_goal"]) for e in member_enemies if e.get("nodes_to_goal") is not None]
         clusters.append(
             {
@@ -636,6 +716,7 @@ def compute_enemy_clusters(
                 "total_hp": round(sum(float(e.get("hp") or 0.0) for e in member_enemies), 1),
                 "lead_seconds": lead_seconds,
                 "lead_pos": {"x": round(snap_x, 1), "y": round(snap_y, 1)},
+                **rain_hint,
                 "current_center": {"x": round(cur_x, 1), "y": round(cur_y, 1)},
                 "path_indexes": sorted({int(e["path_index"]) for e in member_enemies if e.get("path_index") is not None}),
                 "enemy_ids": [e.get("id") for e in member_enemies],

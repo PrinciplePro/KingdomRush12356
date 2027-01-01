@@ -36,7 +36,7 @@ end
 class Batch3B(unittest.TestCase):
     def test_observe_bytes_l02_campaign(self):
         # Fixed Batch 3A offline store, no overlay or saved notes, actual L02 campaign roster.
-        for gid, before in zip(GAMES, (5312, 9624, 8025)):
+        for gid, before in zip(GAMES, (5376, 9939, 8126)):
             with self.subTest(gid=gid):
                 data = native(gid, _L02)
                 digest, _ = self.session_for(data).observe()
@@ -235,7 +235,11 @@ return _REAL_JSON.encode({state=st,events=call("get_events"),empty=empty,names=n
                 digest, _ = session.observe()
                 dodge, immune, third, fourth = data["names"]
                 self.assertEqual(len(digest["top_threats"]), 8)
-                self.assertEqual({e["template"] for e in digest["top_threats"]}, {third})
+                # The most imminent eight are no longer the nearest eight nodes.
+                expected = sorted(data["state"]["enemies"], key=lambda e: e.get("eta_sec", float("inf")))[:8]
+                self.assertEqual([e["id"] for e in digest["top_threats"]], [e["id"] for e in expected])
+                self.assertIn(dodge, {e["template"] for e in digest["top_threats"]})
+                self.assertLess(len({e["id"] for e in expected}), len(data["state"]["enemies"]))
                 session._client.get_state.return_value = data["empty"]
                 seen = session.inspect(target="enemies", allow_wave_peek=True)["enemies"]
                 session._client.get_state.assert_called_with(allow_wave_peek=False)
@@ -300,6 +304,7 @@ local function expect(pi,tier)
     else assert(not r, _REAL_JSON.encode(r)) end
 end
 local first=wolf(1,29)
+call("configure_auto_pause",{leak_critical_eta=0})  -- exercise the node-only margins
 expect(1,"warning")
 for i=2,28 do wolf(1,30); expect() end
 place(first,1,10)

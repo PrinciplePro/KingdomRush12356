@@ -1,37 +1,38 @@
-# AGENTS.md — Kingdom Rush AI Project Guardrails
+# AGENTS.md — Kingdom Rush AI project guardrails
 
-## 1. Project Scope & Clean Seams (YAGNI)
-- Goal: Universal AI tactical companion for Kingdom Rush series (4-tool MCP: `observe`, `inspect`, `act`, `execute`).
-- **YAGNI**: Supported titles are **KR1** (`246420`), **KR2 Frontiers** (`458710`) and **KR3 Origins** (`816340`), all on `adapters/love2d_common/`. Do NOT build speculative abstractions or adapters for KR4/KR5 without explicit user approval.
-- **3 Zero-Cost Seams (mandatory in every design & PR)**:
-  1. **Decoupled Layers**: Keep game-specific Lua/C++ glue under `adapters/<game_id>/` and shared Python logic under `tactics/` and `mcp_bridge/`. Communicate exclusively over `127.0.0.1:18770` loopback JSON (NDJSON).
-  2. **Data-Driven Cross-Gen Schema**:
-     - Represent heroes as `heroes: [...]` array (never a single `hero` object).
-     - Report legal `build_options` / `upgrade_options` / `power_options` dynamically from the game's runtime tables (`tower_menus_data` + `locked_towers`); never hardcode tower enums.
-     - Unify spells, reinforcements, and hero ultimates under `abilities: [...]`.
-  3. **Strict Semantic Boundary**: Expose ONLY gameplay semantic operations in MCP (`observe`, `inspect`, `act`, `execute`). **NEVER** expose arbitrary `run_lua`, shell exec, or raw memory/gold/HP mutation to gameplay MCP.
-- **Experience Mode**: Default to human-style blind exploration + post-battle blackbox attribution + per-level notes + one-click retry; keep explicit wave-table peek behind an opt-in switch (`allow_wave_peek=False` by default).
+Read [HANDOFF.md](HANDOFF.md) for the current working tree and verification status. Use [CONTEXT_MAP.md](CONTEXT_MAP.md) to find the owning code, native evidence and regression tests.
 
-## 2. Game Directory & Zero-Destructive Hook Isolation
-- **Read-Only Game Install**: NEVER modify, overwrite, unpack into, or drop files into the Steam game install directory.
-- **Reversible Mounting**: Inject the Lua adapter solely via `scripts/launch_kr<N>.cmd` (N = 1, 2, 3) configured in Windows Steam Launch Options (`"D:\My Coding\KingdomRush12356\scripts\launch_kr<N>.cmd" %command%`), which sets `LUA_PATH` to `adapters\kr<N>\?.lua;adapters\love2d_common\?.lua;;` (absolute paths) and forwards `-custom_script kr_ai_bridge -windowed`. Rollback = clear Steam Launch Options.
+## 1. Scope and interfaces
 
-## 3. Save File Physical Isolation (Hard Redline)
-- **Main Save Protected**: `%APPDATA%\kingdom_rush_origins\slot_1.lua` is the user's real progress and is synced by Steam Cloud (`steam_autocloud.vdf`). NEVER write to, overwrite, or play on Slot 1.
-- **Disposable Slot Only**: Development and AI runs MUST exclusively use **Slot 3** (`slot_3.lua`). The adapter MUST verify `storage.active_slot_idx ~= 1` before allowing any gameplay write/restart action (fail-fast error if Slot 1 is active).
-- **Pre-Test Backup**: Before the first live write test, back up `%APPDATA%\kingdom_rush_origins\` outside the game/save folder.
-- **No Save Pollution**: NEVER store custom bridge fields, notes, or metadata inside game save tables (`slot_*.lua`, `global.lua`, `settings.lua`). Keep all AI state/blackbox logs inside this repository (`runs/`, `notes/`).
+- Support **KR1** (`246420`), **KR2 Frontiers** (`458710`) and **KR3 Origins** (`816340`). Keep scope minimal. KR4/KR5 adapters or speculative abstractions require explicit user approval.
+- Keep title-specific glue in `adapters/kr1/`, `adapters/kr2/` and `adapters/kr3/`. Shared Lua lives in `adapters/love2d_common/`. Shared Python lives in `tactics/` and `mcp_bridge/`. Only loopback NDJSON on `127.0.0.1:18770` connects Python to the game. The MCP client uses stdio.
+- Keep `heroes` and `abilities` as arrays, including empty rosters, clones, spells, reinforcements and hero ultimates. Derive legal `build_options`, `upgrade_options` and `power_options` from runtime menus, locks and entity state. Preserve string holder IDs and leading zeros. Never hardcode tower enums.
+- Expose exactly four gameplay tools. `observe` summarizes the live board compactly. `inspect` provides targeted read-only detail. `act` submits allowlisted native orders and stops on the first error. `execute` advances to a stop and returns a fresh digest. Never expose `run_lua`, arbitrary Lua, shell commands, raw memory access or gold/HP edits.
+- Default to blind play, observed evidence, post-battle attribution, stage notes and retry. Keep `allow_wave_peek=False`. Only an explicit opt-in to `inspect(target="waves", allow_wave_peek=True)` may expose the wave table. Never use unseen waves to seed advice, observed enemies or notes.
+- Keep tower comparisons in `inspect(target="tower", holder_id=...)`. Preserve the single centerline in `state.paths`. Keep parallel-track checks in Lua tower detail and omit empty warnings. See [coverage semantics](CONTEXT_MAP.md#tower-coverage).
 
-## 4. Engineering & Verification Iron Rules
-- **Plan First (<= 5 lines)**: Before writing code in any phase, present a concise plan (<= 5 lines) and wait for user approval.
-- **Strictly Grounded**: Verify every Lua symbol, table key, file path, and runtime behavior empirically against local binaries/runtime; never guess from memory.
-- **Minimal Diff**: Keep each vertical slice small, single-purpose, and free of unrelated edits.
-- **Fail-Fast / Zero Silent Swallowing**:
-  - Never swallow errors with bare `except:` or ignored `pcall` returns.
-  - Validate screen state (`game` active, `game_outcome == nil`), entity IDs, gold/cooldown/terrain legality before executing native actions; return explicit structured error codes (`NOT_IN_BATTLE`, `SLOT_1_PROTECTED`, `INSUFFICIENT_GOLD`, `INVALID_TARGET`, etc.).
-- **Verify via CLI**: Every phase must ship with deterministic CLI verification commands (unit/protocol checks + live smoke test) run before reporting done.
+## 2. Steam installation and launch
 
-## 5. Local Python & MCP Environment Policy
-- **Forbidden**: NEVER invoke bare `python` (resolves to broken `WindowsApps\python.exe` stub).
-- **Mandatory Isolation**: Always bootstrap with `py -m venv .venv` (Python 3.15.2 x64) and execute via `.venv\Scripts\python.exe`.
-- **MCP Baseline**: Pin `mcp>=2.0,<3` (`MCPServer` API; precompiled `py3-none-any` + `cp315-win_amd64` wheels verified on PyPI). Do not install project deps into global Python.
+- **Read-only installs.** Never modify, overwrite, unpack into or drop files in any Steam game directory.
+- Mount only through Steam Launch Options with `"D:\My Coding\KingdomRush12356\scripts\launch_kr<N>.cmd" %command%` for N = 1, 2 or 3. The wrapper sets absolute `LUA_PATH` entries for the title and shared Lua, then forwards `-custom_script kr_ai_bridge -windowed`. Clear the launch option to roll back.
+
+## 3. Save isolation
+
+- **Never play on, overwrite or otherwise modify Slot 1.** The three save roots under `%APPDATA%` are `kingdom_rush`, `kingdom_rush_frontiers` and `kingdom_rush_origins`. Treat `slot_1.lua` and Steam Cloud data as protected.
+- **Only numeric `storage.active_slot_idx == 3` permits gameplay writes.** Use disposable `slot_3.lua` for all development and AI play. Keep `TacticalSession._require_slot3` and Lua `M.assert_write_allowed`. Enforce the same slot check for pause control, automatic pauses and deferred restarts. Fail closed for missing, invalid or other slots.
+- Before the first live write test for a title, back up its save directory outside the game and save trees. Check [historical backups](HANDOFF.md#save-baselines) before testing.
+- Never put bridge state, notes or metadata into `slot_*.lua`, `global.lua` or `settings.lua`. Keep runs, notes and overlays in the per-game directories resolved by `TacticalSession._resolve_game_dirs` under `--data-dir` or the repository defaults.
+
+## 4. Engineering and verification
+
+- **Plan first.** Before writing code in any phase, present a plan of at most five lines and wait for user approval.
+- Verify Lua symbols, table keys, file paths and behavior against local binaries or runtime evidence. Keep each change small and single-purpose. Inspect `git status --short` first and preserve unrelated working-tree changes.
+- Validate the game screen, outcome, UI gates, IDs, gold, cooldowns and terrain for each native command. Preserve explicit restart handling and structured errors such as `NOT_IN_BATTLE`, `SLOT_1_PROTECTED`, `SLOT_3_REQUIRED`, `NO_ACTIVE_SLOT`, `INSUFFICIENT_GOLD` and `INVALID_TARGET`.
+- Never swallow errors with a bare `except:` or ignored `pcall` result. Retry reads only. A missing write receipt leaves settlement unknown.
+- Compare snapshot candidates with the **working files from the start of the task**, including earlier uncommitted edits. Show the exact differences and obtain user confirmation before replacing only approved snapshots. Never refresh the whole directory blindly.
+- Verify each phase via deterministic CLI unit/protocol checks and a live smoke test. Record commands and outcomes. If live verification is unavailable, identify the blocker and leave that check explicitly pending. See [verification](HANDOFF.md#verification).
+
+## 5. Local Python and MCP
+
+- Use `.\.venv\Scripts\python.exe` for every script and test. Never invoke bare `python` or install project packages globally.
+- Only bootstrap a missing environment with `py -m venv .venv` (Python 3.15.2 x64). Install [requirements.txt](requirements.txt) inside it with `.\.venv\Scripts\python.exe -m pip install -r requirements.txt`. Keep `mcp>=2.0,<3` (`MCPServer` API) and `pillow>=12.0`.

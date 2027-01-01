@@ -12,7 +12,8 @@ DEFAULT_TIMEOUT = 5.0
 MAX_LINE_BYTES = 1024 * 1024
 # Numeric auto-pause settings. Every other one is a switch.
 PAUSE_THRESHOLDS = frozenset({
-    "leak_danger_nodes", "leak_critical_nodes", "leak_critical_eta", "max_run_seconds", "gold_threshold", "hero_low_hp",
+    "leak_danger_nodes", "leak_critical_nodes", "leak_danger_eta", "leak_critical_eta",
+    "max_run_seconds", "gold_threshold", "hero_low_hp",
 })
 
 
@@ -177,10 +178,15 @@ class KRBridgeClient:
         return self.request("ping")
 
     def get_state(self, allow_wave_peek: bool = False, *, tower_details: bool = False,
-                  holder_id: str | int | None = None) -> dict[str, Any]:
+                  holder_id: str | int | None = None, poll_epoch: int | None = None,
+                  cards_only: bool = False) -> dict[str, Any]:
         params: dict[str, Any] = {"allow_wave_peek": bool(allow_wave_peek)}
+        if poll_epoch is not None:
+            params["poll_epoch"] = poll_epoch
         if tower_details:
             params["tower_details"] = True
+            if cards_only:
+                params["cards_only"] = True
             if holder_id is not None:
                 params["holder_id"] = holder_id
         return self.request("get_state", params)
@@ -207,6 +213,7 @@ class KRBridgeClient:
         leak_danger: bool | None = None,
         leak_danger_nodes: float | None = None,
         leak_critical_nodes: float | None = None,
+        leak_danger_eta: float | None = None,
         leak_critical_eta: float | None = None,
         max_run_seconds: float | None = None,
         gold_threshold: float | None = None,
@@ -229,6 +236,7 @@ class KRBridgeClient:
             "leak_danger": leak_danger,
             "leak_danger_nodes": leak_danger_nodes,
             "leak_critical_nodes": leak_critical_nodes,
+            "leak_danger_eta": leak_danger_eta,
             "leak_critical_eta": leak_critical_eta,
             "max_run_seconds": max_run_seconds,
             "gold_threshold": gold_threshold,

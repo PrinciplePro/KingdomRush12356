@@ -1495,6 +1495,7 @@
      "code": "ABILITY_LOCKED",
      "detail": {
       "ability": {
+       "can_hit_air": true,
        "cooldown_total": 60,
        "disabled": false,
        "id": "power_1",
@@ -1534,6 +1535,7 @@
      "code": "ABILITY_COOLDOWN",
      "detail": {
       "ability": {
+       "can_hit_air": true,
        "cooldown_remaining": 0,
        "cooldown_total": 60,
        "disabled": false,
@@ -1574,6 +1576,7 @@
      "code": "ABILITY_DISABLED",
      "detail": {
       "ability": {
+       "can_hit_air": true,
        "cooldown_remaining": 0,
        "cooldown_total": 60,
        "disabled": false,

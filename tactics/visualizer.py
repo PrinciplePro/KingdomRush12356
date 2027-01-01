@@ -8,6 +8,7 @@ ellipses, barrack rally points, heroes, enemies (color-coded by armor/magic/flyi
 from __future__ import annotations
 
 import math
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -26,16 +27,29 @@ TOWER_COLORS: dict[str, tuple[int, int, int]] = {
 }
 
 
+def _visible_waypoints(path: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    """Use the same entrance for framing and spawn badges, including older states."""
+    start = path.get("start_node")
+    for wp in path.get("waypoints") or []:
+        if start is not None and wp.get("ni") is not None and wp["ni"] < start:
+            continue
+        if wp.get("x") is not None and wp.get("y") is not None:
+            yield wp
+
+
 def _collect_world_bounds(state: dict[str, Any]) -> tuple[float, float, float, float]:
     xs: list[float] = []
     ys: list[float] = []
 
-    for p in state.get("paths") or []:
-        for wp in p.get("waypoints") or []:
-            if wp.get("x") is not None and wp.get("y") is not None:
-                xs.append(float(wp["x"]))
-                ys.append(float(wp["y"]))
-    for group_key in ("towers", "heroes", "enemies"):
+    paths = state.get("paths") or []
+    for p in paths:
+        for wp in _visible_waypoints(p):
+            xs.append(float(wp["x"]))
+            ys.append(float(wp["y"]))
+    # Don't let incoming units on the hidden approach expand the frame again.
+    framed = bool(xs) and any(p.get("start_node") is not None for p in paths)
+    groups = ("towers", "heroes") if framed else ("towers", "heroes", "enemies")
+    for group_key in groups:
         for item in state.get(group_key) or []:
             pos = item.get("pos")
             if isinstance(pos, dict) and pos.get("x") is not None and pos.get("y") is not None:
@@ -51,8 +65,8 @@ def _collect_world_bounds(state: dict[str, Any]) -> tuple[float, float, float, f
 
     min_x, max_x = min(xs), max(xs)
     min_y, max_y = min(ys), max(ys)
-    pad_x = max(70.0, (max_x - min_x) * 0.08)
-    pad_y = max(70.0, (max_y - min_y) * 0.10)
+    pad_x = max(28.0, (max_x - min_x) * 0.025)
+    pad_y = max(28.0, (max_y - min_y) * 0.045)
     return (min_x - pad_x, max_x + pad_x, min_y - pad_y, max_y + pad_y)
 
 
@@ -203,6 +217,10 @@ def render_tactical_map(
     exit_points: list[dict[str, Any]] = []
     path_polylines: list[tuple[int, bool, list[tuple[float, float]]]] = []
 
+    # Antialias the native centerlines and road edges, keeping text at 1:1.
+    roads = img.resize((img_w * 2, img_h * 2), Image.Resampling.NEAREST)
+    road_draw = ImageDraw.Draw(roads, "RGBA")
+    road_width = max(10, min(44, round(40 * scale)))
     for p in paths:
         wps = p.get("waypoints") or []
         if len(wps) < 2:
@@ -215,17 +233,26 @@ def render_tactical_map(
         is_incoming = pi in next_wave_paths
         road_color = (82, 92, 108, 255) if active else (45, 50, 60, 180)
         center_color = (245, 195, 75, 235) if is_incoming else ((120, 138, 165, 220) if active else (65, 70, 82, 160))
-        draw.line(pts, fill=road_color, width=max(10, int(round(18 * scale))), joint="curve")
-        draw.line(pts, fill=center_color, width=3 if is_incoming else 2)
+        doubled = [(round(x * 2), round(y * 2)) for x, y in pts]
+        road_draw.line(doubled, fill=road_color, width=road_width * 2, joint="curve")
+        road_draw.line(doubled, fill=center_color, width=6 if is_incoming else 4, joint="curve")
 
+        # Anchor diagonal approaches at the visible entrance before clamping and merging.
+        entry = next(_visible_waypoints(p), None)
+        sx, sy = w2p(float(entry["x"]), float(entry["y"])) if entry else pts[0]
+        sx = max(map_bounds[0], min(map_bounds[2], sx))
+        sy = max(map_bounds[1], min(map_bounds[3], sy))
+        spawn_points.append({"x": sx, "y": sy, "pi": pi, "active": active})
+        if not p.get("next_path_index"):
+            exit_points.append({"x": pts[-1][0], "y": pts[-1][1], "pi": pi, "active": active})
+        path_polylines.append((pi, active, pts))
+
+    img.paste(roads.resize(img.size, Image.Resampling.LANCZOS))
+    for pi, active, pts in path_polylines:
         arrow_stride = max(1, len(pts) // 5)
-        arrow_col = (255, 215, 95) if is_incoming else (180, 200, 225)
+        arrow_col = (255, 215, 95) if pi in next_wave_paths else (180, 200, 225)
         for i in range(0, len(pts) - 1, arrow_stride):
             _draw_arrow(draw, pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1], arrow_col)
-
-        spawn_points.append({"x": pts[0][0], "y": pts[0][1], "pi": pi, "active": active})
-        exit_points.append({"x": pts[-1][0], "y": pts[-1][1], "pi": pi, "active": active})
-        path_polylines.append((pi, active, pts))
 
     placed_badges: list[tuple[float, float]] = []
     spawn_labels: list[str] = []
@@ -441,7 +468,18 @@ def render_tactical_map(
     draw.text((10, 10), hud_text, fill=(235, 242, 255), font=font)
 
     draw.rectangle([0, hud_h + map_h, img_w, img_h], fill=(10, 13, 20, 255))
+    # Horizontal radius in world units, independent of the screen aspect ratio.
+    units = 150 if 150 * scale <= img_w * 0.32 else 50
+    x1, y = img_w - 12, img_h - legend_h // 2
+    x0 = x1 - round(units * scale)
+    ink = (213, 226, 240)
+    draw.line((x0, y, x1, y), fill=ink, width=2)
+    for x in (x0, x1):
+        draw.line((x, y - 5, x, y + 5), fill=ink, width=2)
+    draw.text((x0 - 8, y), f"{units}w", anchor="rm", fill=ink, font=font)
     legend = "Legend: !S#=NextWave P#=Path T#=Holder(Cyan=Choke) A/B/M/E=Tower H=Hero | Red=Mob Silver=Arm Mag=MRes Cyan=Fly"
+    if draw.textlength(legend, font=font) > x0 - 60:
+        legend = "!S=Next P=Path T=Slot H=Hero Cyan=Choke"
     draw.text((10, hud_h + map_h + 6), legend, fill=(170, 185, 205), font=font)
 
     out_path = Path(output_path)
@@ -451,6 +489,7 @@ def render_tactical_map(
         "path": str(out_path),
         "width": img_w,
         "height": img_h,
+        "scale": scale,
         "bytes": out_path.stat().st_size,
         "spawn_labels": spawn_labels,
         "mid_path_labels": mid_path_labels,

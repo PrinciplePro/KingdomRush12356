@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from tactics.common import HEAVY_ARMOR, pick, tower_slot
+from tactics.common import HEAVY_ARMOR, pick, top_threats, tower_slot
 from tactics.notes import build_loadout_fingerprint, note_for_loadout
 from tactics.positioning import in_basic_range, position_hint, rally_points
 from tactics.topology import analyze_tower_topology, compute_enemy_clusters
@@ -289,7 +289,7 @@ def _ability_card(a: dict[str, Any], upgrades: dict[str, Any]) -> dict[str, Any]
         "reason": a.get("unusable_reason"),
         "cd_total": a.get("cooldown_total"),
         "cd_sec": a.get("cooldown_remaining"),
-        **pick(a, "controller_name"),
+        **pick(a, "controller_name", "can_hit_air"),
     }
     uclass = a.get("upgrade_class")
     if uclass is None:
@@ -361,7 +361,10 @@ def _threat_digest(e: dict[str, Any]) -> dict[str, Any]:
         "path": e.get("path_index"),
         "nodes_to_goal": e.get("nodes_to_goal"),
         "pos": e.get("pos"),
+        **pick(e, "effective_speed", "eta_sec", "aa_window_sec"),
     }
+    if e.get("dodge"):
+        threat["dodge"] = pick(e["dodge"], "scope", "chance")
     for flag in ("blocked", "stunned"):
         if e.get(flag):
             threat[flag] = True
@@ -380,7 +383,7 @@ def _special_action(so: dict[str, Any]) -> dict[str, Any]:
     sa: dict[str, Any] = {
         "action": so.get("action"),
         "ready": bool(so.get("ready")),
-        **pick(so, "soldier", "attack_index", "price"),
+        **pick(so, "soldier", "attack_index", "price", "can_hit_air"),
     }
     for flag in ("affordable", "needs_point"):
         if so.get(flag) is not None:
@@ -401,7 +404,7 @@ def _next_upgrades(t: dict[str, Any], gold: float) -> list[dict[str, Any]]:
             if o.get("affordable") or o.get("price") is None or (key == "power" and o.get("maxed")):
                 continue
             price = int(o["price"])
-            out.append({key: o[key], "price": price, "need": max(0, int(round(price - gold)))})
+            out.append({key: o[key], "price": price, "need": max(0, int(round(price - gold))), **pick(o, "can_hit_air")})
     return out
 
 
@@ -428,7 +431,7 @@ def _tower_digest(t: dict[str, Any], tm: dict[str, Any], gold: float, *, any_fir
         entry["blocked"] = True
         if isinstance(t.get("block_info"), dict):
             entry["block_info"] = t["block_info"]
-    entry.update(pick(t, "refund_gold"))
+    entry.update(pick(t, "refund_gold", "can_hit_air"))
     if isinstance(t.get("soldiers"), dict):
         entry["soldiers"] = t["soldiers"]
     if t.get("special_holder"):
@@ -449,7 +452,7 @@ def _tower_digest(t: dict[str, Any], tm: dict[str, Any], gold: float, *, any_fir
         if o.get("affordable")
     ]
     affordable_upgrades = [
-        {"template": o["template"], "price": o.get("price")}
+        {"template": o["template"], "price": o.get("price"), **pick(o, "can_hit_air")}
         for o in t.get("upgrade_options") or []
         if o.get("affordable")
     ]
@@ -681,6 +684,7 @@ def summarize_state(
         near_anchor = _resolve_hero_near_tower(h, towers, paths)
         row = _hero_digest(h, near_anchor, in_combat=bool(enemies) and not state.get("gui_hidden"))
         profile = h.get("combat_profile") or {}
+        row.update(pick(profile, "can_hit_air"))
         if rallies and profile.get("ranged_range") and not row["dead"] and h.get("pos") and not h.get("is_clone"):
             row["rallies_in_range"] = [slot for slot, point in rallies.items() if in_basic_range(profile, h["pos"], point)]
         hero_digest.append(row)
@@ -696,6 +700,7 @@ def summarize_state(
             "usable": bool(a.get("usable")),
             "reason": a.get("unusable_reason"),
             "cd_rem": a.get("cooldown_remaining"),
+            **pick(a, "can_hit_air"),
         }
         for a in state.get("abilities") or []
     ]
@@ -712,14 +717,22 @@ def summarize_state(
         "battle": _battle_digest(battle),
         "enemy_count": len(enemies),
         "lane_pressure": _lane_pressure(paths, enemies),
-        # Already sorted by nodes_to_goal ascending from bridge
-        "top_threats": [_threat_digest(e) for e in enemies[:max_threats]],
+        "top_threats": [_threat_digest(e) for e in top_threats(state, max_threats)],
         "strike_targets": clusters,
         "choke_slots": [f"T{h}" for h in (topo.get("choke_holders") or [])],
         "towers": tower_digest,
         "heroes": hero_digest,
         "abilities": ability_digest,
     }
+    # List the common build choices once, not once per empty holder.
+    air_builds = sorted({o["template"] for t in towers for o in t.get("build_options") or []
+                         if o.get("can_hit_air") and o.get("template")})
+    if air_builds:
+        summary["air_builds"] = air_builds
+    for pi, coverage in topo.get("air_coverage", {}).items():
+        lane = summary["lane_pressure"].get(pi)
+        if lane and (coverage["towers"] or lane["flying_count"]):
+            lane["air_coverage"] = coverage
     if state.get("gui_hidden"):
         summary["gui_hidden"] = True
     hint = position_hint(state, topo, actions)

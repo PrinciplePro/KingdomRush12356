@@ -439,7 +439,44 @@ local function aim_points(tower, store, enemies)
 	return points
 end
 
-function Cards.reader(E, menus, msg, holder_id, store, enemies)
+-- Reuse collect_paths' active flag and final node, including portal cutoffs.
+-- Only the first hit matters. Parallel tracks stay in the native path database.
+local function partial_paths(paths, tower, source)
+	if not paths or #paths == 0 or tower.blocked or tower.constructing or tower.manual_target
+		or source.is_holder or source.manual_target or source.blocked or source.constructing then return end
+	local center = source.fire_origin
+	local radius = center and center.range or source.attack_range or source.range
+	if not radius or radius <= 0 then return end
+	if not center then
+		if not tower.pos then return end
+		local offset = source.range_offset or tower.range_offset or {}
+		center = {x=tower.pos.x + (offset.x or 0), y=tower.pos.y + (offset.y or 0)}
+	end
+	local native = require("path_db").paths
+	local inside = require("utils").is_inside_ellipse
+	local function hits(nodes, last)
+		for ni = 1, math.min(last, #nodes) do
+			if inside(nodes[ni], center, radius) then return true end
+		end
+		return false
+	end
+	local partial
+	for _, path in ipairs(paths) do
+		local tracks = native[path.path_index]
+		if path.active and path.node_count > 0 and hits(tracks[1], path.node_count) then
+			for si, nodes in pairs(tracks) do
+				if type(si) == "number" and si > 1 and #nodes > 0 and not hits(nodes, path.node_count) then
+					partial = partial or {}
+					partial[#partial+1] = path.path_index
+					break
+				end
+			end
+		end
+	end
+	return partial
+end
+
+function Cards.reader(E, menus, msg, holder_id, store, enemies, paths)
 	local db = E.entities
 	-- Once repaired the original holder is gone. Recover the nominal cost
 	-- from its menu edge, without counting later purchases in tower.spent.
@@ -460,6 +497,7 @@ function Cards.reader(E, menus, msg, holder_id, store, enemies)
 			and tostring(tower.id) ~= tostring(holder_id) then return end
 		if not tower.is_holder and not tower.constructing then
 			tower.card = describe(db, menus, msg, e, repair_costs[e.template_name])
+			tower.partial_paths = partial_paths(paths, tower, tower)
 			if tower.manual_target == "enemy" then
 				tower.card.range = nil  -- Manual ray range lives on powers.ray.stats.
 				for _, option in ipairs(tower.special_options) do
@@ -475,6 +513,12 @@ function Cards.reader(E, menus, msg, holder_id, store, enemies)
 				local target = db[opt.target_template]
 				if target and target.tower then
 					opt.card = describe(db, menus, msg, target, tower.special_holder and opt.price or nil)
+					-- A built tower can have a different firing center from its holder.
+					local src, dst = tower.range_offset or {}, target.tower.range_offset or {}
+					if (opt.range or opt.rally_range) and ((src.x or 0) ~= (dst.x or 0) or (src.y or 0) ~= (dst.y or 0)) then
+						opt.range_offset = { x=dst.x or 0, y=dst.y or 0 }
+					end
+					opt.partial_paths = partial_paths(paths, tower, opt)
 				end
 			end
 		end

@@ -21,7 +21,7 @@ from tactics.bridge_client import BridgeCommandError, BridgeConnectionError
 from tests.support.snapshots import MAX_DIFF_LINES, SNAPSHOT_DIR
 
 GAMES = ("kr1", "kr2", "kr3")
-PAUSE_CONFIG = {"leak_danger_nodes": 30, "leak_critical_nodes": 10, "leak_critical_eta": 0}
+PAUSE_CONFIG = {"leak_danger_nodes": 30, "leak_critical_nodes": 10, "leak_danger_eta": 5, "leak_critical_eta": 2}
 
 
 class Clock:
@@ -86,14 +86,18 @@ def crowded(state):
     )
     road = st["paths"][0]["waypoints"]
     base = dict(st["enemies"][0], blocked=False, stunned=False)
-    middle = road[len(road) // 2]
+    # Pin the reviewed L02 enemy positions by native node rather than sample index.
+    nodes = {wp["ni"]: wp for wp in road}
+    front, middle, tail = (nodes[i] for i in {
+        "kr1": (12, 144, 265), "kr2": (9, 113, 201), "kr3": (9, 105, 185),
+    }[st["game"]])
     st["enemies"] = [
-        dict(base, id=901, nodes_to_goal=8, armor=0.4, magic_armor=0.39, lives_cost=20, is_boss=True, pos=road[-3]),
-        dict(base, id=902, nodes_to_goal=9, armor=0.39, magic_armor=0.4, stunned=True, slow_factor=0.5, pos=road[-3]),
+        dict(base, id=901, nodes_to_goal=8, armor=0.4, magic_armor=0.39, lives_cost=20, is_boss=True, pos=tail),
+        dict(base, id=902, nodes_to_goal=9, armor=0.39, magic_armor=0.4, stunned=True, slow_factor=0.5, pos=tail),
         dict(base, id=903, nodes_to_goal=30, flying=True, blocked=True, is_miniboss=True, pos=middle),
         dict(base, id=904, nodes_to_goal=31, ranged=True, stealth=True, immune_to=["poison", "stun"], pos=middle),
         dict(base, id=905, nodes_to_goal=None, path_index=None, speed=0, pos=road[0]),
-        *[dict(base, id=910 + i, nodes_to_goal=40 + i, pos=road[1]) for i in range(6)],
+        *[dict(base, id=910 + i, nodes_to_goal=40 + i, pos=front) for i in range(6)],
     ]
     hero = st["heroes"][0]
     skills = [
@@ -158,7 +162,7 @@ class Battle:
         self.state = deepcopy(state)
         self.state.update(event_epoch=epoch, event_seq=len(self.events), dropped_events=0)
 
-    def get_state(self, allow_wave_peek=False, tower_details=False, holder_id=None):
+    def get_state(self, allow_wave_peek=False, tower_details=False, holder_id=None, poll_epoch=None, cards_only=False):
         st = deepcopy(self.state)
         for tower in st.get("towers", []) if tower_details else []:
             if card := self.card.get(tower["id"], {}).get("card"):

@@ -65,12 +65,15 @@ def create_server(
         name="observe",
         description=(
             "Read a compact tactical digest of the current battle (lane pressure, skull-flag next_wave preview "
-            "with seen/unseen mask, top threats with control/immunity tags, 1s lead strike clusters, choke slots, "
+            "with seen/unseen mask, top threats by control and ETA, 1s lead strike clusters, choke slots, "
             "tower block_info/special_actions/refund_gold/soldiers/affordable & shortfall hints, heroes with "
             "lv/xp_pct/state/idle_sec/near_tower/revive_sec/skills/clones, xp_stalled_sec after 12 combat seconds, "
             "rally covered_by tower IDs, exit_fallback, special_holder (inspect tower for costs), "
             "abilities, tactical interactables, special mode caps/locked_towers/hero_enabled, "
             "gui_hidden, notification_open, and incremental events). "
+            "Air coverage is automatic basic tower geometry. exit_gap_px is the uncovered tail. "
+            "aa_window_sec estimates time until the last covered node. For rain use rain_target.lead_pos "
+            "when present (terrain checked, estimated first hit, random spread). "
             "Consider position_hint.order only at existing stops. idle_xp suggests a covered attack position. "
             "ranged_pressure suggests pulling back after a hit in an active shooter's range. Source unconfirmed. "
             "Protect the lane first and reassess at the next normal stop. "
@@ -95,6 +98,8 @@ def create_server(
             "Deep read-only inspection without bloating observe(). "
             "target: 'topology' (full holder coverage, choke points, rally candidates, lead clusters), "
             "'tower' (special_holder costs, units, damage types, power prices, first_full_cooldown, shortfalls, coverage. "
+            "partial_paths and current_partial_paths flag routes where the centerline is in range but enemies on at least "
+            "one parallel track can bypass this tower's fire entirely. "
             "Use stats over localized descriptions for numbers. Arrays follow skill rank. A false first_full_cooldown "
             "does not bypass targeting, charge or proc conditions), "
             "'enemies' (only enemies seen on the board this run, first wave, immunities and dodge scope), "
@@ -159,7 +164,10 @@ def create_server(
             "build_complete). All default on except hero_level_up and build_complete. Explicit pause_on replaces defaults. "
             "next_wave_ready stops once per skull flag after wave 1 starts. Check the preview and call early if safe "
             "and clear, or let threats thin out. Avoid short polling for flags or position_hint. leak_danger "
-            "supports two-tier warning/critical thresholds via leak_danger_nodes / leak_critical_nodes / leak_critical_eta. "
+            "warns at leak_danger_nodes / leak_danger_eta and escalates at leak_critical_nodes / leak_critical_eta "
+            "(nodes OR estimated seconds). Nodes default to 30/10 per battle and persist within it. "
+            "ETA defaults to 5/2 s per execute. For fliers warning also uses aa_window_sec until last tower coverage. "
+            "Critical uses exit ETA. Zero disables that timer, leak_critical_eta=0 alone disables both. "
             "Unpause battle to advance up to max_seconds of simulation time, and block until a trigger, battle outcome, "
             "cutscene end, or popup occurs. Returns the fresh observe digest, incremental events, stop_reason, and attribution."
         ),
@@ -171,6 +179,7 @@ def create_server(
         hero_low_hp: float | None = None,
         leak_danger_nodes: float | None = None,
         leak_critical_nodes: float | None = None,
+        leak_danger_eta: float | None = None,
         leak_critical_eta: float | None = None,
         include_map: bool = False,
     ) -> types.CallToolResult:
@@ -182,6 +191,7 @@ def create_server(
                 hero_low_hp=hero_low_hp,
                 leak_danger_nodes=leak_danger_nodes,
                 leak_critical_nodes=leak_critical_nodes,
+                leak_danger_eta=leak_danger_eta,
                 leak_critical_eta=leak_critical_eta,
                 include_map=include_map,
             )

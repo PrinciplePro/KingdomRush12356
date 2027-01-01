@@ -23,7 +23,7 @@ from tests.support.luajit import GAMES, native
 from tests.support.paths import COMMON_DIR, KR3_EXE, REPO_ROOT
 
 READ_COMMANDS = {"ping", "get_state", "get_events"}
-THRESHOLDS = {"leak_danger_nodes", "leak_critical_nodes", "leak_critical_eta", "max_run_seconds", "gold_threshold",
+THRESHOLDS = {"leak_danger_nodes", "leak_critical_nodes", "leak_danger_eta", "leak_critical_eta", "max_run_seconds", "gold_threshold",
               "hero_low_hp"}
 CORE = (COMMON_DIR / "bridge_core.lua").read_text(encoding="utf-8")
 

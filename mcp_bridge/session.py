@@ -28,6 +28,7 @@ from tactics.notes import (
     note_for_loadout,
     update_note_from_analysis,
 )
+from tactics.positioning import rally_points
 from tactics.topology import (
     _build_sampled_paths,
     analyze_tower_topology,
@@ -513,6 +514,16 @@ class TacticalSession:
             topo = analyze_tower_topology(towers, paths)
             topo_map = topo.get("towers") or {}
             sampled_paths = _build_sampled_paths(paths)
+            rallies = rally_points(towers)
+
+            def public_tower(tower: dict[str, Any]) -> dict[str, Any]:
+                # Only upgrade_analysis exposes the warnings reconciled with covered_paths.
+                row = {k: v for k, v in tower.items() if k != "partial_paths"}
+                for key in ("build_options", "upgrade_options"):
+                    if row.get(key):
+                        row[key] = [{k: v for k, v in opt.items() if k != "partial_paths"} for opt in row[key]]
+                return row
+
             if holder_id is not None:
                 hk = str(holder_id)
                 found = next((t for t in towers if str(t.get("holder_id")) == hk), None)
@@ -522,26 +533,28 @@ class TacticalSession:
                     raise BridgeCommandError("INVALID_TARGET", f"Tower/holder not found: {holder_id}")
                 return {
                     "target": "tower",
-                    "tower": found,
+                    "tower": public_tower(found),
                     "topology": topo_map.get(str(found.get("holder_id"))),
                     "upgrade_analysis": analyze_tower_upgrade_ranges(
                         found,
                         paths,
                         gold=battle_gold,
                         sampled_paths=sampled_paths,
+                        rallies=rallies,
                     ),
                 }
             return {
                 "target": "tower",
                 "towers": [
                     {
-                        **t,
+                        **public_tower(t),
                         "topology": topo_map.get(str(t.get("holder_id"))),
                         "upgrade_analysis": analyze_tower_upgrade_ranges(
                             t,
                             paths,
                             gold=battle_gold,
                             sampled_paths=sampled_paths,
+                            rallies=rallies,
                         ),
                     }
                     for t in towers
@@ -667,7 +680,7 @@ class TacticalSession:
         # A power receipt contains the new rank, but only the cold card supplies
         # its first cooldown. Reuse preflight without expanding ordinary observe.
         purchases = [o for o in orders if o["cmd"] == "buy_tower_power"]
-        details: dict[str, Any] = {"tower_details": True} if purchases else {}
+        details: dict[str, Any] = {"tower_details": True, "cards_only": True} if purchases else {}
         if len(purchases) == 1:
             details["holder_id"] = purchases[0].get("tower_id", purchases[0].get("holder_id"))
         st_pre = self._call_bridge("get_state", allow_wave_peek=False, **details)
@@ -812,14 +825,20 @@ class TacticalSession:
         leak_thresholds: dict[str, float | None],
     ) -> dict[str, Any]:
         """Configure the bridge and return the settings to record with the run."""
-        eta = leak_thresholds["leak_critical_eta"]
+        # ETA overrides apply to this advance only. Preserve the old explicit
+        # opt-out (critical ETA 0 alone means node-only alerts).
+        critical = leak_thresholds["leak_critical_eta"]
+        warning = leak_thresholds["leak_danger_eta"]
+        if warning is None:
+            warning = 0.0 if critical == 0 else 5.0
         configured = self._call_bridge(
             "configure_auto_pause",
             enabled=True,
             **{name: name in triggers for name in PAUSE_EVENTS},
             leak_danger_nodes=leak_thresholds["leak_danger_nodes"],
             leak_critical_nodes=leak_thresholds["leak_critical_nodes"],
-            leak_critical_eta=float(eta) if eta is not None else 0.0,
+            leak_danger_eta=warning,
+            leak_critical_eta=critical if critical is not None else 2.0,
             max_run_seconds=max_sec,
             gold_threshold=float(gold_trigger) if gold_trigger is not None else 0.0,
             hero_low_hp=float(hero_low_hp) if hero_low_hp is not None else 0.0,
@@ -849,11 +868,11 @@ class TacticalSession:
             return "battle_changed"
         return None
 
-    def _wait_for_stop(self, deadline: float, *, started_gui_hidden: bool) -> tuple[dict[str, Any], str]:
+    def _wait_for_stop(self, deadline: float, *, started_gui_hidden: bool, poll_epoch: int | None) -> tuple[dict[str, Any], str]:
         """Poll until the battle stops. Always returns the frame that stopped it."""
         while time.monotonic() < deadline:
             time.sleep(self.poll_interval)
-            st = self._call_bridge("get_state", allow_wave_peek=False)
+            st = self._call_bridge("get_state", allow_wave_peek=False, poll_epoch=poll_epoch)
             reason = self._stop_reason(st)
             if reason is not None:
                 return st, reason
@@ -884,6 +903,7 @@ class TacticalSession:
         hero_low_hp: float | None = None,
         leak_danger_nodes: float | None = None,
         leak_critical_nodes: float | None = None,
+        leak_danger_eta: float | None = None,
         leak_critical_eta: float | None = None,
         include_map: bool = False,
         watchdog_override: float | None = None,
@@ -896,6 +916,7 @@ class TacticalSession:
             "leak_thresholds": {
                 "leak_danger_nodes": leak_danger_nodes,
                 "leak_critical_nodes": leak_critical_nodes,
+                "leak_danger_eta": leak_danger_eta,
                 "leak_critical_eta": leak_critical_eta,
             },
         }
@@ -932,7 +953,9 @@ class TacticalSession:
             else max(15.0, max_sec * 2.0 + 10.0)
         )
         start_wall = time.monotonic()
-        st, stop_reason = self._wait_for_stop(start_wall + watchdog_sec, started_gui_hidden=started_gui_hidden)
+        st, stop_reason = self._wait_for_stop(
+            start_wall + watchdog_sec, started_gui_hidden=started_gui_hidden, poll_epoch=st_pre.get("event_epoch"),
+        )
 
         # Capture the actual stop frame before finalization, including the last execute().
         st_final, new_events, attribution = self._sync_state_and_events(

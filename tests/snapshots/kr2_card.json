@@ -5,6 +5,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": true,
     "place": 1,
     "price": 70,
     "range": 140,
@@ -14,6 +15,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": false,
     "place": 2,
     "price": 70,
     "rally_range": 145,
@@ -23,6 +25,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": true,
     "place": 3,
     "price": 100,
     "range": 140,
@@ -32,6 +35,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": false,
     "place": 4,
     "price": 125,
     "range": 160,
@@ -70,6 +74,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": true,
     "place": 1,
     "price": 70,
     "range": 140,
@@ -79,6 +84,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": false,
     "place": 2,
     "price": 70,
     "rally_range": 145,
@@ -88,6 +94,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": true,
     "place": 3,
     "price": 100,
     "range": 140,
@@ -97,6 +104,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": false,
     "place": 4,
     "price": 125,
     "range": 160,
@@ -134,6 +142,7 @@
   "blocked": false,
   "build_options": [],
   "can_be_sold": true,
+  "can_hit_air": true,
   "can_rally": false,
   "constructing": false,
   "holder_id": "03",
@@ -161,6 +170,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": true,
     "place": 5,
     "price": 110,
     "range": 160,
@@ -173,6 +183,7 @@
   "blocked": false,
   "build_options": [],
   "can_be_sold": true,
+  "can_hit_air": false,
   "can_rally": true,
   "card": {
    "auto_replenish": true,
@@ -229,6 +240,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": false,
     "card": {
      "auto_replenish": true,
      "capacity": 3,
@@ -265,6 +277,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": true,
     "place": 1,
     "price": 70,
     "range": 140,
@@ -274,6 +287,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": false,
     "place": 2,
     "price": 70,
     "rally_range": 145,
@@ -283,6 +297,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": true,
     "place": 3,
     "price": 100,
     "range": 140,
@@ -292,6 +307,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": false,
     "place": 4,
     "price": 125,
     "range": 160,
@@ -330,6 +346,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": true,
     "place": 1,
     "price": 70,
     "range": 140,
@@ -339,6 +356,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": false,
     "place": 2,
     "price": 70,
     "rally_range": 145,
@@ -348,6 +366,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": true,
     "place": 3,
     "price": 100,
     "range": 140,
@@ -357,6 +376,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": false,
     "place": 4,
     "price": 125,
     "range": 160,
@@ -395,6 +415,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": true,
     "place": 1,
     "price": 70,
     "range": 140,
@@ -404,6 +425,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": false,
     "place": 2,
     "price": 70,
     "rally_range": 145,
@@ -413,6 +435,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": true,
     "place": 3,
     "price": 100,
     "range": 140,
@@ -422,6 +445,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": false,
     "place": 4,
     "price": 125,
     "range": 160,
@@ -460,6 +484,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": true,
     "place": 1,
     "price": 70,
     "range": 140,
@@ -469,6 +494,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": false,
     "place": 2,
     "price": 70,
     "rally_range": 145,
@@ -478,6 +504,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": true,
     "place": 3,
     "price": 100,
     "range": 140,
@@ -487,6 +514,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": false,
     "place": 4,
     "price": 125,
     "range": 160,
@@ -525,6 +553,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": true,
     "place": 1,
     "price": 70,
     "range": 140,
@@ -534,6 +563,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": false,
     "place": 2,
     "price": 70,
     "rally_range": 145,
@@ -543,6 +573,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": true,
     "place": 3,
     "price": 100,
     "range": 140,
@@ -552,6 +583,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": false,
     "place": 4,
     "price": 125,
     "range": 160,
@@ -590,6 +622,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": true,
     "place": 1,
     "price": 70,
     "range": 140,
@@ -599,6 +632,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": false,
     "place": 2,
     "price": 70,
     "rally_range": 145,
@@ -608,6 +642,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": true,
     "place": 3,
     "price": 100,
     "range": 140,
@@ -617,6 +652,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": false,
     "place": 4,
     "price": 125,
     "range": 160,
@@ -655,6 +691,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": true,
     "place": 1,
     "price": 70,
     "range": 140,
@@ -664,6 +701,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": false,
     "place": 2,
     "price": 70,
     "rally_range": 145,
@@ -673,6 +711,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": true,
     "place": 3,
     "price": 100,
     "range": 140,
@@ -682,6 +721,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": false,
     "place": 4,
     "price": 125,
     "range": 160,
@@ -720,6 +760,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": true,
     "place": 1,
     "price": 70,
     "range": 140,
@@ -729,6 +770,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": false,
     "place": 2,
     "price": 70,
     "rally_range": 145,
@@ -738,6 +780,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": true,
     "place": 3,
     "price": 100,
     "range": 140,
@@ -747,6 +790,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": false,
     "place": 4,
     "price": 125,
     "range": 160,
@@ -785,6 +829,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": true,
     "place": 1,
     "price": 70,
     "range": 140,
@@ -794,6 +839,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": false,
     "place": 2,
     "price": 70,
     "rally_range": 145,
@@ -803,6 +849,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": true,
     "place": 3,
     "price": 100,
     "range": 140,
@@ -812,6 +859,7 @@
    {
     "action": "tw_upgrade",
     "affordable": true,
+    "can_hit_air": false,
     "place": 4,
     "price": 125,
     "range": 160,
@@ -849,6 +897,7 @@
   "blocked": false,
   "build_options": [],
   "can_be_sold": false,
+  "can_hit_air": true,
   "can_rally": false,
   "constructing": false,
   "holder_id": "14",
@@ -878,6 +927,7 @@
   "blocked": false,
   "build_options": [],
   "can_be_sold": false,
+  "can_hit_air": true,
   "can_rally": false,
   "constructing": false,
   "holder_id": "15",

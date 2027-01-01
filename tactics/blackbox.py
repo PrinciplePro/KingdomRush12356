@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from tactics.common import HEAVY_ARMOR, pick, tower_slot
+from tactics.common import HEAVY_ARMOR, pick, top_threats, tower_slot
 from tactics.notes import build_loadout_fingerprint, merge_enemy_sighting
 from tactics.topology import attack_ellipses, covering_towers
 
@@ -49,7 +49,7 @@ def _leak_tags(leak: dict[str, Any]) -> list[str]:
             (leak["armor"] >= HEAVY_ARMOR, "HIGH_ARMOR_LEAK"),
             (leak["magic_armor"] >= HEAVY_ARMOR, "HIGH_MAGIC_ARMOR_LEAK"),
             (leak["idle_gold"] >= IDLE_GOLD, "IDLE_GOLD_AT_LEAK"),
-            (leak["ready_abilities"], "UNUSED_ABILITIES_AT_LEAK"),
+            (leak.get("ready_air_abilities", leak["ready_abilities"]), "UNUSED_ABILITIES_AT_LEAK"),
         )
         if hit
     ]
@@ -440,7 +440,7 @@ class BlackboxRecorder:
             **pick(state, "event_seq"),
             "heroes": [_hero_snapshot(h) for h in state.get("heroes") or []],
             "abilities": [
-                pick(a, "id", "ready" if "ready" in a else "usable", "cooldown_remaining", "unusable_reason")
+                pick(a, "id", "ready" if "ready" in a else "usable", "cooldown_remaining", "unusable_reason", "can_hit_air")
                 for a in state.get("abilities") or []
             ],
         }
@@ -450,12 +450,11 @@ class BlackboxRecorder:
             decision["detail"] = lap["detail"]
         if auto and state.get("other_pause_reasons"):
             decision["other_pause_reasons"] = state["other_pause_reasons"]
-        enemies = (e for e in state.get("enemies") or [] if e.get("nodes_to_goal") is not None)
-        threats = sorted(enemies, key=lambda e: e["nodes_to_goal"])[:3]
+        threats = top_threats(state, 3)
         if threats:
             decision["threats"] = [
                 pick(e, "id", "template_name", "path_index", "nodes_to_goal", "hp", "blocked", "stunned",
-                      "pos", "speed", "effective_speed")
+                      "pos", "speed", "effective_speed", "flying", "eta_sec", "dodge", "aa_window_sec")
                 for e in threats
             ]
         same_tick = [e["seq"] for e in self.events if "seq" in e and e.get("tick") == tick]
@@ -538,6 +537,12 @@ class BlackboxRecorder:
             "idle_gold": int(d.get("idle_gold") or 0),
             "ready_abilities": list(d.get("ready_abilities") or []),
         }
+        if entry["flying"]:
+            # Preserve the raw signal. A legacy event has no reinforcement
+            # template or ultimate targeting proof. Only the common first
+            # spell is known to hit air across all three supported titles.
+            air = d.get("ready_air_abilities", ["power_1"])
+            entry["ready_air_abilities"] = [a for a in entry["ready_abilities"] if a in (air or [])]
         if index in self._leak_tower_snapshots:
             entry["towers_at_leak"] = [dict(t) for t in self._leak_tower_snapshots[index]]
         elif isinstance(d.get("towers_at_leak"), list):
@@ -608,7 +613,8 @@ class BlackboxRecorder:
             "resource_waste": {
                 "leaks_with_idle_gold_ge_100": sum(leak["idle_gold"] >= IDLE_GOLD for leak in leaks),
                 "max_idle_gold_at_leak": max((leak["idle_gold"] for leak in leaks), default=0),
-                "leaks_with_unused_abilities": sum(bool(leak["ready_abilities"]) for leak in leaks),
+                "leaks_with_unused_abilities": sum(bool(leak.get("ready_air_abilities", leak["ready_abilities"]))
+                                                   for leak in leaks),
             },
             "root_causes": root_causes,
             "diagnostics": [{"basis": "observed", **d} for d in sorted(diagnostics, key=lambda d: d["tick"])],

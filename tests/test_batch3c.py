@@ -347,7 +347,7 @@ return _REAL_JSON.encode({cold=cold, result=result, hot=hot})
         ]
         result = self.session.act([dict(cmd="buy_tower_power", holder_id=3, power="slumber"),
                                    dict(cmd="cast_ability", ability_id="power_1", x=2, y=4)])
-        self.client.get_state.assert_called_once_with(allow_wave_peek=False, tower_details=True, holder_id=3)
+        self.client.get_state.assert_called_once_with(allow_wave_peek=False, tower_details=True, cards_only=True, holder_id=3)
         self.assertEqual(result["failed_step"], 1)
         self.state["battle"].update(lives=19, gold=25, tick=332, tick_ts=11.07,
                                     game_outcome=dict(victory=True, stars=3, lives_left=19))
