@@ -89,6 +89,28 @@
   {
    "description": "Slot 3 only. Configure auto-pause triggers (pause_on supports wave_start, new_enemy_type, leak_danger, hero_died, hero_ready, hero_level_up, life_lost, tower_blocked, tower_destroyed, next_wave_ready, path_activated, build_complete). All default on except hero_level_up and build_complete. Explicit pause_on replaces defaults. next_wave_ready stops once per skull flag after wave 1 starts. Check the preview and call early if safe and clear, or let threats thin out. Avoid short polling for flags or position_hint. leak_danger warns at leak_danger_nodes / leak_danger_eta and escalates at leak_critical_nodes / leak_critical_eta (nodes OR estimated seconds). Nodes default to 30/10 per battle and persist within it. ETA defaults to 5/2 s per execute. For fliers warning also uses aa_window_sec until last tower coverage. Critical uses exit ETA. Zero disables that timer, leak_critical_eta=0 alone disables both. Unpause battle to advance up to max_seconds of simulation time, and block until a trigger, battle outcome, cutscene end, or popup occurs. Returns the fresh observe digest, incremental events, stop_reason, and attribution.",
    "input_schema": {
+    "$defs": {
+     "TowerUnblock": {
+      "additionalProperties": false,
+      "properties": {
+       "max_actions": {
+        "default": 32,
+        "maximum": 32,
+        "minimum": 1,
+        "type": "integer"
+       },
+       "type": {
+        "const": "tower_unblock",
+        "type": "string"
+       }
+      },
+      "required": [
+       "type"
+      ],
+      "title": "TowerUnblock",
+      "type": "object"
+     }
+    },
     "properties": {
      "gold_trigger": {
       "anyOf": [
@@ -170,6 +192,22 @@
         "items": {
          "type": "string"
         },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null
+     },
+     "standing_orders": {
+      "anyOf": [
+       {
+        "description": "This execute only. Unblock clickable towers at isolated tower_blocked stops. Other reasons or timed blocks hand back paused. Returns a standing_orders report.",
+        "items": {
+         "$ref": "#/$defs/TowerUnblock"
+        },
+        "maxItems": 1,
         "type": "array"
        },
        {

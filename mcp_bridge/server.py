@@ -20,6 +20,7 @@ from mcp.server.mcpserver import Image, MCPServer
 
 from mcp_bridge.session import TacticalSession
 from tactics.bridge_client import BridgeCommandError, BridgeError, DEFAULT_HOST, DEFAULT_PORT
+from tactics.executor import StandingOrders
 
 
 def _ok_result(payload: dict[str, Any], image_path: Path | None = None) -> types.CallToolResult:
@@ -182,6 +183,7 @@ def create_server(
         leak_danger_eta: float | None = None,
         leak_critical_eta: float | None = None,
         include_map: bool = False,
+        standing_orders: StandingOrders | None = None,
     ) -> types.CallToolResult:
         try:
             payload, img_path = sess.execute(
@@ -194,6 +196,7 @@ def create_server(
                 leak_danger_eta=leak_danger_eta,
                 leak_critical_eta=leak_critical_eta,
                 include_map=include_map,
+                standing_orders=standing_orders,
             )
             return _ok_result(payload, image_path=img_path)
         except BridgeCommandError as exc:

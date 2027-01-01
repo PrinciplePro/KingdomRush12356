@@ -384,6 +384,7 @@ class BlackboxRecorder:
         error_code: str | None = None,
         receipt: dict[str, Any] | None = None,
         result: dict[str, Any] | None = None,
+        trigger: dict[str, Any] | None = None,
     ) -> None:
         result = result or {}
         receipt = receipt or {}
@@ -406,6 +407,18 @@ class BlackboxRecorder:
             cd = self._first_cooldowns.get((tower.get("template_name"), power))
             if cd:
                 purchase = {"first_cooldown_sec": cd, "power": power, "tower_id": tower.get("id")}
+        # Legacy rows without a source remain act() orders. Only automatic
+        # writes include the original stop and the native settlement evidence.
+        automatic = {}
+        if trigger is not None:
+            automatic = {
+                "source": "standing_order", "trigger_reason": trigger["reason"], "trigger_tick": trigger["tick"],
+                "receipt": receipt or None,
+                **pick(result, "clicks_applied", "target_holder_id", "target_tower_blocked", "target_tower_releasing",
+                       "still_clickable", "early_stopped", "paused"),
+            }
+            if ok and cmd == "click_entity":
+                automatic["status"] = "releasing" if result.get("target_tower_releasing") is True else "cleared"
         self.actions.append(
             {
                 "cmd": cmd,
@@ -417,6 +430,7 @@ class BlackboxRecorder:
                 **pick(receipt, "tick", "tick_ts", "wave", "gold_before", "gold_after", "event_seq"),
                 **pick(result, "settled", "settlement", "expected_cost", "cost", "pulse_ticks", "new_level"),
                 **purchase,
+                **automatic,
             }
         )
 

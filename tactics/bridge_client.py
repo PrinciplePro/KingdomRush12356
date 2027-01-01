@@ -201,8 +201,11 @@ class KRBridgeClient:
             params["ack_seq"] = ack_seq
         return self.request("get_events", params)
 
-    def set_paused(self, paused: bool) -> dict[str, Any]:
-        return self.request("set_paused", {"paused": bool(paused)})
+    def set_paused(self, paused: bool, *, pause_guard: dict | None = None) -> dict[str, Any]:
+        params: dict[str, Any] = {"paused": bool(paused)}
+        if pause_guard is not None:
+            params["pause_guard"] = pause_guard
+        return self.request("set_paused", params)
 
     def configure_auto_pause(
         self,

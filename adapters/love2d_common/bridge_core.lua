@@ -706,6 +706,25 @@ function BridgeCore.create(config)
 		return false, has_table
 	end
 
+	-- KR1 game_scripts.lua:5283-5337 keeps the proxy AND can_click during
+	-- timed hold. Both timeout and a successful click eventually play remove.
+	-- Remember only transitions seen during a legal click, never an entity ID.
+	local click_releases = setmetatable({}, { __mode = "k" })
+
+	local function blocker_animation(mod)
+		local sprites = mod.render and mod.render.sprites
+		return sprites and sprites[1] and sprites[1].name
+	end
+
+	local function is_modifier_releasing(mod, tower, phase)
+		if not phase or blocker_animation(mod) ~= phase or not mod.modifier
+			or mod.modifier.target_id ~= tower.id or tower.tower.block_count ~= 1 then
+			return false
+		end
+		local present, has_proxies = is_click_proxy_member(tower, mod)
+		return has_proxies and not present
+	end
+
 	local function is_modifier_clickable_on_tower(mod, tower)
 		if type(mod) ~= "table" or type(mod.ui) ~= "table" or mod.ui.can_click ~= true then
 			return false
@@ -714,6 +733,14 @@ function BridgeCore.create(config)
 			return false
 		end
 		local in_proxies, has_proxies = is_click_proxy_member(tower, mod)
+		if get_game_id() == "kr1" then
+			if mod.template_name == "mod_veznan_tower" then
+				return in_proxies and blocker_animation(mod) == "preHold"
+			elseif mod.template_name == "mod_jt_tower" then
+				-- The tower is already blocked during the initial delay before proxy registration.
+				return in_proxies and blocker_animation(mod) ~= "end"
+			end
+		end
 		if has_proxies then
 			return in_proxies
 		end
@@ -811,6 +838,9 @@ function BridgeCore.create(config)
 		if type(primary) == "table" then
 			info.blocker_id = primary.id
 			info.template_name = primary.template_name
+			if not clickable and #all_blockers == 1 and is_modifier_releasing(primary, e, click_releases[primary]) then
+				info.releasing = true
+			end
 			local req_c = finite_num(primary.required_clicks)
 			if req_c ~= nil then
 				info.required_clicks = req_c
@@ -4490,6 +4520,19 @@ function BridgeCore.create(config)
 		}
 	end
 
+	-- A Python observation cannot lock the game thread. Recheck the observed
+	-- stop at the write boundary, only for explicitly guarded requests.
+	local function matches_pause(g, guard, stepping)
+		local lap = M.tracker.last_auto_pause
+		return type(guard) == "table" and guard.epoch == M.event_log.epoch
+			and g.store.paused == true and (stepping or g.store.tick == guard.tick)
+			and get_active_slot_idx() == 3 and g == get_live_game() and is_in_active_battle(g)
+			and guard.event_seq == M.event_log.next_seq - 1
+			and lap and lap.tick == guard.pause_tick and lap.reason == "tower_blocked"
+			and not M.tracker.other_pause_reasons and not is_notification_open(g)
+			and not is_pause_menu_open(g) and not is_gui_hidden(g)
+	end
+
 	local function handle_set_paused(params)
 		params = type(params) == "table" and params or {}
 		if type(params.paused) ~= "boolean" then
@@ -4505,6 +4548,23 @@ function BridgeCore.create(config)
 		end
 
 		local store = g.store
+		local guard = params.pause_guard
+		if guard ~= nil then
+			if type(guard) ~= "table" or params.paused or guard.epoch ~= M.event_log.epoch or is_notification_open(g) then
+				return err_resp("STALE_PAUSE", "Battle or UI changed before advance")
+			end
+			if not guard.initial then
+				local remaining = finite_num(guard.max_run_seconds)
+				if not matches_pause(g, guard) or not remaining or remaining <= 0
+					or remaining > M.auto_pause.max_run_seconds then
+					return err_resp("STALE_PAUSE", "Stop or remaining time changed before resume")
+				end
+				-- Commit the reduced budget and consume this stop atomically.
+				M.auto_pause.max_run_seconds = remaining
+				M.tracker.last_auto_pause = nil
+				M.tracker.other_pause_reasons = nil
+			end
+		end
 		store.paused = params.paused
 		if not params.paused then
 			M.tracker.run_start_tick_ts = finite_num(store.tick_ts) or 0
@@ -4534,6 +4594,9 @@ function BridgeCore.create(config)
 		end
 		-- Reset a changed battle before applying this battle's first explicit options.
 		sync_battle_tracker(g)
+		if params.guard_epoch ~= nil and (params.guard_epoch ~= M.event_log.epoch or is_notification_open(g)) then
+			return err_resp("STALE_PAUSE", "Battle or UI changed before configuration")
+		end
 		local bool_fields = {
 			"enabled",
 			"wave_start",
@@ -4610,6 +4673,7 @@ function BridgeCore.create(config)
 			ok = true,
 			data = {
 				auto_pause_config = get_auto_pause_config_copy(),
+				guarded_pause = params.guard_epoch ~= nil and true or nil,
 			},
 		}
 	end
@@ -5798,6 +5862,11 @@ function BridgeCore.create(config)
 		local target_id = e.id
 		local target_tower_id = info.target_tower_id
 		local target_holder_id = info.target_holder_id
+		local guard = params.pause_guard
+		if guard ~= nil and (not matches_pause(g, guard) or info.kind ~= "tower_unblock"
+			or guard.tower_id ~= target_tower_id) then
+			return err_resp("STALE_PAUSE", "Tower or stop changed before click")
+		end
 		local clicks_applied = 0
 		local total_pulse_ticks = 0
 		local early_stopped = false
@@ -5806,6 +5875,10 @@ function BridgeCore.create(config)
 		M._microstep_depth = M._microstep_depth + 1
 		local ok_loop, loop_err = pcall(function()
 			for _ = 1, clicks do
+				if guard and not matches_pause(g, guard, true) then
+					early_stopped = true
+					break
+				end
 				local cur = store.entities[target_id]
 				if type(cur) ~= "table" then
 					early_stopped = true
@@ -5826,7 +5899,8 @@ function BridgeCore.create(config)
 				-- Settle tick for tower_unblock coroutines (e.g. KR1 mod_jt_tower yields after clearing
 				-- clicked and checks `while clicks < required_clicks` on the following tick)
 				local after1 = store.entities[target_id]
-				if type(after1) == "table" and type(after1.ui) == "table" and after1.ui.clicked == nil then
+				if (not guard or matches_pause(g, guard, true))
+					and type(after1) == "table" and type(after1.ui) == "table" and after1.ui.clicked == nil then
 					local after_info = classify_interactable(after1, store)
 					if after_info ~= nil and after_info.kind == "tower_unblock" then
 						local pt2 = pulse_sim_ticks(g, 1, nil)
@@ -5844,11 +5918,19 @@ function BridgeCore.create(config)
 		local final_info = (type(final_e) == "table") and classify_interactable(final_e, store) or nil
 		local still_clickable = (final_info ~= nil and final_info.ready == true)
 		local target_tower_blocked = nil
+		local target_tower_releasing = nil
 		if target_tower_id ~= nil then
 			local tt = store.entities[target_tower_id]
 			target_tower_blocked = (type(tt) == "table" and type(tt.tower) == "table" and tt.tower.blocked == true) or false
 			if not target_tower_blocked then
 				M.tracker.blocked_towers[tostring(target_holder_id or target_tower_id)] = nil
+			elseif get_game_id() == "kr1" and final_e == e and clicks_applied > 0 and not still_clickable then
+				local phase = (e.template_name == "mod_veznan_tower" and "remove")
+					or (e.template_name == "mod_jt_tower" and "end")
+				if is_modifier_releasing(e, tt, phase) then
+					click_releases[e] = phase
+					target_tower_releasing = true
+				end
 			end
 		end
 
@@ -5869,6 +5951,7 @@ function BridgeCore.create(config)
 			resp_data.target_tower_id = target_tower_id
 			resp_data.target_holder_id = target_holder_id
 			resp_data.target_tower_blocked = target_tower_blocked
+			resp_data.target_tower_releasing = target_tower_releasing
 		end
 		return { ok = true, data = resp_data }
 	end
