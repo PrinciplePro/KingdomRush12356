@@ -1,13 +1,13 @@
 # HANDOFF.md — Kingdom Rush tactical companion
 
-**2027-01-01 · P1 accepted · P2 purchase queue planned** · [Safety and contribution rules](AGENTS.md) · [Source and test index](CONTEXT_MAP.md#where-to-look)
+**2027-01-01 · P1 and P2 accepted and frozen · P3 on hold** · [Safety and contribution rules](AGENTS.md) · [Source and test index](CONTEXT_MAP.md#where-to-look)
 
 ## Start here
 
-1. Run `git status --short` first in `D:\My Coding\KingdomRush12356`. Preserve the actual working tree. Commit `438e172` contains the P0 analysis, P1 implementation, tests and approved tool snapshot. Later commits may include this handoff. No checkout or reset is needed.
-2. **P1 is accepted and frozen.** Read [Standing orders](#standing-orders) and the [code map](CONTEXT_MAP.md#standing-orders). The user wants the next coding conversation to implement the [P2 purchase queue](P2_PURCHASE_QUEUE.md) using the five-step plan after approval. No P2 implementation is present at this handoff.
-3. **P2 is offline only.** Use the project virtual environment and the three read-only LuaJIT fixtures. Do not launch, connect to or advance the live game, touch saves or Steam files, write to the gameplay sandbox, edit prompts or SOPs, or start P3. The launch and gameplay sections below are references for a separately authorized session.
-4. Preserve a new copy of all working snapshots before editing. [Verification](#verification) describes the approval gate. Stop after presenting exact candidate diffs. Prior approval covered the P1 snapshot only.
+1. Run `git status --short` first in `D:\My Coding\KingdomRush12356`. Preserve the actual working tree. Commit `438e172` contains P0 and P1. Commit `1f5ae20` contains P2, both live-test fixes, regressions and the approved tool snapshot.
+2. **The user formally accepted P2.** Preserve the [standing orders](#standing-orders) contract for P1 alone, P2 alone and both together. See the [P2 specification and results](P2_PURCHASE_QUEUE.md) and [code map](CONTEXT_MAP.md#standing-orders). The accepted baseline is 273 passing offline tests and 19 reviewed snapshots.
+3. **No next phase is authorized.** Keep P3 on hold. Leave Steam files, saves, the external sandbox, prompts, SOPs and reports untouched. The live sessions below are historical. Check the actual title, slot and board again before any separately authorized live work.
+4. For future engineering work, follow [AGENTS.md](AGENTS.md) and [verification](#verification). Preserve the working snapshots before editing. No snapshot replacement or live retest is pending for P2.
 
 ## Standing orders
 
@@ -20,12 +20,35 @@ The design is **方案 B-轻**. The AI chooses each goal and target. A local exe
 | P1 fix and acceptance | Confirm a legal click transition, detached proxy and native release animation. Track the same blocker through fresh state reads. Resume on the final click tick. [Native tests](tests/test_standing_orders_lua.py) cover Vez'nan, JT, timeouts, staggered locks and timed locks across all three titles. **226/226 offline tests passed.** |
 | P1 live retest | KR1 L12 campaign, difficulty 3, Slot 3. All 31 clickable stops recovered, including 30 multi-tower stops and 12 eight-tower stops. 190 unique blockers, 570 clicks, 31 resumes. All 12 eight-tower stops resumed with four clear and four releasing. The last 13 non-clickable towers with hidden GUI produced `unsafe_pause`, zero clicks and zero resumes. Last observation was paused at tick 53430, 20/20 lives, no outcome. Treat this as historical evidence only. |
 
-**Decisions to carry forward**
+### P1 decisions to carry forward
 
-- Preserve P1-only behavior including strict settlement, one burst per blocker, `MAX_ACTIONS=32`, `MAX_CLICKS=10` and `MAX_RESUMES=8`. A shared implementation can evolve for combined orders while P1-only behavior stays covered by its tests.
+- Preserve P1-only behavior including strict settlement, one burst per blocker, `MAX_ACTIONS=32`, `MAX_CLICKS=10` and `MAX_RESUMES=8`.
 - All 31 remaining budgets matched native receipts. Call #94 handled 28 towers and four resumes in exactly 3600 ticks over 60 seconds. The user accepted call #66's single extra 60 Hz tick as frame-boundary rounding. No follow-up on #66.
 - No `board_changed`, `resume_limit`, `UNSETTLED` or `early_stopped` occurred on retest. No live click overlapped a level-up. Preserve the existing failure and handoff rules. Only offline tests exercised some of these boundaries.
-- Local evidence is optional. Git ignores `runs/`. On the original machine see `runs/p0_p1_01a2cfb8/baseline.jsonl`, `runs/p1_kr1_l12_20270101_2025/report.md`, `runs/p1_releasing_01a2cfb8/verification.md` and `runs/p1_l12_retest_20270101_2124/report.md` with `stops.csv`, `clicks.csv` and `budgets.csv`. Earlier reports describe their own test stage. No access to those files or the external sandbox is needed for P2.
+- Local evidence is optional. Git ignores `runs/`. On the original machine see `runs/p0_p1_01a2cfb8/baseline.jsonl`, `runs/p1_kr1_l12_20270101_2025/report.md`, `runs/p1_releasing_01a2cfb8/verification.md` and `runs/p1_l12_retest_20270101_2124/report.md` with `stops.csv`, `clicks.csv` and `budgets.csv`.
+
+### P2 accepted behavior
+
+- Only `execute(standing_orders=...)` grants authority. Omitted, null or empty orders keep the legacy payloads and blackbox format. Supply at most one `tower_unblock` and one `purchase_queue`. Only P1 requires the `tower_blocked` trigger. Omit `gold_trigger` with a queue, including an explicit zero.
+- The queue holds 1–16 FIFO items for `build_tower`, `upgrade_tower` (including paid `tw_unblock`) or `buy_tower_power`. Use the exact holder string and native template or power. Recheck price, cap and reserve on each step. A funded next item can execute at the same stop. Construction uses a guarded native completion stop. An explicit caller request for completion always hands back.
+- Validate all simultaneous reasons before any automatic action. With both orders, click first, then recheck the head. Do not buy on a still-blocked tower. Keep one budget across clicks, purchases and resumes. An empty queue drops its internal triggers and continues within the remaining time, retaining P1 if authorized.
+- On handoff read `standing_orders.executed`, `remaining`, `resumes` and `handoff`. On an execution error check `error.detail.standing_orders`. A retained head flagged `head_unconfirmed` may already have taken effect. Inspect the tower, rank, spent gold and balance before deciding what to authorize next. No automatic retry or carry-over.
+
+### P2 acceptance evidence
+
+Both live runs used **KR1 L12 campaign, difficulty 3, numeric Slot 3**, isolated repository-local data directories and no hidden wave table. The protected Slot 1 hash matched before and after each run. Call numbers are local to their run.
+
+| Stage | Evidence |
+| --- | --- |
+| Initial implementation | 36 new tests, 85/85 focused. The first full run differed only on the tool schema. After approval of that file alone, 262/262 passed. |
+| First live smoke | 130 calls. Of 32 purchases, 30 confirmed and two stopped safely as `UNSETTLED`. Verified native construction, two power ranks, reserve, rearming, risk vetoes, release handoff and queue expiry. Call 116 exposed early timeout on takeover. Left paused at wave 9, 19/20 lives. |
+| Fix A, concurrent income | Calls 085/104 showed 160 invested but a net debit of 156. The original income source is unknown. Reconcile native reward signals, wallet at each microstep, target and investment. Keep strict failure on unexplained differences. Retest 044 and 076 confirmed **71 − 70 + 2 = 3** and **482 − 230 + 25 = 277**. |
+| Fix B, takeover clock | A fresh `take_block` anchors to the current `tick_ts`. Offline, a 4-second prior segment followed by a 3-second budget consumed 180 ticks. In retest 082→083, 751 prior ticks preceded a fresh 180-tick budget. Two releases, an upgrade and a skill used 13 ticks. The remaining 167 ticks ran to the deadline. |
+| Final retest | 92 tool calls, 38 with queues, 35 confirmed purchases (7 builds, 20 upgrades, 8 powers), 6 unblock bursts, 32 resumes, 108 matching blackbox actions. Zero failures or `UNSETTLED`. Last observed paused at tick 21047, wave 9/15, 20/20 lives, 82 gold, no outcome. |
+
+**Evidence limits.** No complete campaign result or desktop MCP stdio transport test. Both runs used the repository MCP server's `call_tool` against the live Lua bridge. KR2/3, paid foundations, simultaneous income during a power purchase, exact simultaneous block and gold triggers, missing receipts and slot rejection have offline coverage only for P2. Unexplained income still stops the queue.
+
+The [P2 record](P2_PURCHASE_QUEUE.md) indexes the local logs, receipts and CSV files. Its final results supersede the earlier reports' provisional approval status.
 
 ## Earlier geometry and combat work
 
@@ -58,7 +81,7 @@ The corrected geometry also recovered short intersections in KR1 L09, L11 and L1
 .\.venv\Scripts\python.exe -m mcp_bridge.server --data-dir "D:\My Coding\AI-GamePlay-Sandbox\KingdomRushPlay"
 ```
 
-For a future approved live check, restart the game through Steam after Lua changes. Restart the MCP process after Python changes and refresh the client's tool list. Verify the actual tool schema and Lua capabilities. The bridge version `0.9.0` alone cannot identify the installed changes. The P1 retest used a separate repository-local data directory to isolate its evidence from normal gameplay.
+For a future approved live check, restart the game through Steam after Lua changes. Restart the MCP process after Python changes and refresh the client's tool list. Verify the actual tool schema and Lua capabilities. The bridge version `0.9.0` alone cannot identify the installed changes. P2 requires `guarded_purchases=true` on the internal purchase probe. Use a fresh repository-local data directory for isolated tests. The sandbox path above is the normal gameplay configuration.
 
 ## Gameplay workspace
 
@@ -81,14 +104,14 @@ For a future approved live check, restart the game through Steam after Lua chang
 
 ## Verification
 
-From the repository root use the project environment. The accepted P1 baseline passed 226 full and 36 focused tests, with no skipped tests in the full run. The P2 suite will add tests. Record actual counts, failures and skips.
+From the repository root use the project environment. P1 passed 226 full and 36 focused tests. P2 added 36 implementation and 11 fix regressions. The final focused run passed **103/103**. Full runs with a candidate directory and with `KR_SNAPSHOT_OUT` unset each passed **273/273**, zero skips.
 
 ```powershell
+.\.venv\Scripts\python.exe -B -m unittest tests.test_purchase_queue tests.test_standing_orders tests.test_standing_orders_lua tests.test_standing_orders_baseline tests.test_batch3c tests.test_contracts
 .\.venv\Scripts\python.exe -B -m unittest discover -s tests
-.\.venv\Scripts\python.exe -B -m unittest tests.test_standing_orders tests.test_standing_orders_lua tests.test_batch2
 ```
 
-- **Snapshots.** The 19 reviewed files cover six responses per title (`idle`, `busy`, `card`, `writes`, `errors`, `tool_text`) and [mcp_tools.json](tests/snapshots/mcp_tools.json). The approved P1 schema addition of 38 lines is already included. Its full file SHA-256 at P1 acceptance was `CB77753A08A31CD1101C2DC72974BD501DF9216C65851B9BEBF4D138BB42D8E6`. The release-animation fix changed zero snapshots.
+- **Snapshots.** The 19 reviewed files cover six responses per title (`idle`, `busy`, `card`, `writes`, `errors`, `tool_text`) and [mcp_tools.json](tests/snapshots/mcp_tools.json). P2 changed only the approved tool snapshot (+128/−3). Its accepted SHA-256 is `5D2AD7C0B029218AC368A929FA6FC00798C258F015D128DE7AFBA1AB8083079D`. Both fixes together changed zero snapshots. All 19 working files, fix baselines and candidates matched byte for byte.
 - **Approval gate.** Freeze the actual working files at task start. Put `KR_SNAPSHOT_OUT` in a separate, fresh, existing system-temp directory. Run the full suite. [snapshots.py](tests/support/snapshots.py) still compares candidates to the reviewed files and truncates failure output at 80 lines. Compare the two directories independently, including added and removed files. Show complete diffs and wait. Only after explicit approval replace the named files, clear the temporary variable and rerun the full suite.
 
 ### Earlier verification
