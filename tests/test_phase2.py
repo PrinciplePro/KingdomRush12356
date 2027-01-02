@@ -167,7 +167,11 @@ F_FLYING = 1024
 version = {{ string = "kr3-desktop-6.4.46" }}
 package.loaded["storage"] = {{ active_slot_idx = 3 }}
 package.loaded["data.tower_menus_data"] = {{}}
-package.loaded["entity_db"] = {{ get_template = function() return nil end }}
+-- A ready KR3 spell has a controller. Leak accounting must never run its point check.
+local ultimate = {{ can_fire_fn = function() error("unexpected cast check during a read") end }}
+package.loaded["entity_db"] = {{ get_template = function(_, name)
+    if name == "u" then return ultimate end
+end }}
 package.loaded["path_db"] = {{
     paths = {{ {{ {{ {{ x = 10, y = 20 }}, {{ x = 500, y = 200 }} }} }} }},
     is_path_active = function() return true end,

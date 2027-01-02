@@ -41,6 +41,51 @@ function Air.tower(e, db)
 	return true
 end
 
+-- These scripted hits select by vis_flags/vis_bans and queue damage directly.
+-- Missing or conditional attacks cannot establish reliable air coverage.
+local function direct_air_hit(a)
+	return a and not a.disabled and a.chance == 1 and type(a.damage_max) == "number" and a.damage_max > 0
+		and type(a.vis_flags) == "number" and type(a.vis_bans) == "number"
+		and bit.band(a.vis_flags, F_FRIEND) == 0 and bit.band(a.vis_bans, F_FLYING) == 0
+end
+
+local function runs_update(t, script)
+	return script and type(script.update) == "function" and t.main_script and t.main_script.update == script.update
+end
+
+local function controller_air(t, db)
+	local scripts = package.loaded.game_scripts
+	if not scripts or not runs_update(t, scripts[t.template_name]) then return end
+	if t.guards_template then
+		-- KR3 game_scripts.lua:2589-2606. Only the summoned guards engage.
+		local guard = db[t.guards_template]
+		local melee = guard and guard.melee and guard.melee.attacks
+		local common = package.loaded.scripts
+		if melee and melee[1] and guard.soldier and runs_update(guard, common and common.soldier_reinforcement)
+			and not guard.ranged and not guard.timed_attacks and not guard.custom_attack and not guard.attacks then
+			return false
+		end
+	elseif t.entity and t.spawn_offsets and t.spawn_offsets[1] then
+		-- S7915-7923, 7981-7984, 8038-8061. Each drone searches its own ranges.
+		local child = db[t.entity]
+		local a = child and child.custom_attack
+		local range = a and a.range_sets and a.range_sets[1]
+		if direct_air_hit(a) and runs_update(child, scripts[t.entity]) and (a.shoot_range or 0) > 0
+			and type(range) == "table" and type(range[1]) == "number" and type(range[2]) == "number"
+			and range[2] > range[1] then
+			return true
+		end
+	elseif t.aura and t.timed_attacks then
+		-- S3566-3590. Only this update bypasses the inherited area_attack
+		-- damage_bans. Never extrapolate from an aura's trigger mask alone.
+		local a = t.timed_attacks.list and t.timed_attacks.list[2]
+		if runs_update(t, scripts.hero_arivan_ultimate) and direct_air_hit(a)
+			and a.type == "area" and (a.max_range or 0) > 0 then
+			return true
+		end
+	end
+end
+
 function Air.ability(out, store, db)
 	if not db then return end
 	if out.kind == "reinforcements" then
@@ -74,6 +119,8 @@ function Air.ability(out, store, db)
 			out.can_hit_air = permits_air(t)
 		elseif t and t.bullet and db[t.bullet] then
 			out.can_hit_air = projectile(t, db)
+		elseif t and out.kind == "hero_ultimate" then
+			out.can_hit_air = controller_air(t, db)
 		end
 	end
 end

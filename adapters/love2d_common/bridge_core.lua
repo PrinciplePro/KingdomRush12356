@@ -1592,23 +1592,18 @@ function BridgeCore.create(config)
 	end
 
 	local function get_primary_gui_hero(g)
-		if type(g.game_gui) == "table" and type(g.game_gui.heroes) == "table" then
-			if type(g.game_gui.heroes[1]) ~= "table" then
-				return nil
-			end
-			local hid = g.game_gui.heroes[1].hero_id
-			if hid ~= nil and type(g.game_gui.entity_by_id) == "function" then
-				local ok, he = pcall(g.game_gui.entity_by_id, g.game_gui, hid)
-				if ok and type(he) == "table" then
-					return he
-				end
-			elseif hid ~= nil and type(g.store.entities) == "table" then
-				return g.store.entities[hid]
-			end
-			return nil
+		-- Power3Button.fire consumes the button before checking heroes[1]
+		-- (game_gui.lua:2090-2093). A hero in the store alone cannot cast.
+		local gui = g.game_gui
+		local first = type(gui.heroes) == "table" and gui.heroes[1]
+		if type(first) ~= "table" or first.hero_id == nil then return nil end
+		if type(gui.entity_by_id) == "function" then
+			local ok, he = pcall(gui.entity_by_id, gui, first.hero_id)
+			if ok and type(he) == "table" then return he end
+		elseif type(g.store.entities) == "table" then
+			return g.store.entities[first.hero_id]
 		end
-		local list = collect_hero_entities(g)
-		return list[1]
+		return nil
 	end
 
 	local function norm_skill_key(s)
@@ -2406,6 +2401,17 @@ function BridgeCore.create(config)
 		return nil
 	end
 
+	-- Desktop PowerButton.initialize sets a 2s placeholder (game_gui.lua:1859).
+	-- Power3Button.fire copies the actual controller cooldown at L2101.
+	local function ultimate_cooldown(btn, start_ts, controller)
+		local total = finite_num(btn.cooldown_time)
+		if btn.mode ~= "cooldown" and start_ts == nil and total == 2 then
+			local initialized = controller and finite_num(controller.cooldown)
+			if initialized and initialized > 0 then return initialized end
+		end
+		return total or 0
+	end
+
 	local function collect_heroes(g)
 		local store = g.store
 		local now_ts = finite_num(store.tick_ts) or 0
@@ -2498,9 +2504,9 @@ function BridgeCore.create(config)
 								local ult_tpl = ctrl and get_entity_template_safe(entity_db, ctrl) or nil
 								if type(p3) == "table" then
 									local mode = tostring(p3.mode or "unknown")
-									local cd_total = finite_num(p3.cooldown_time) or (ult_tpl and finite_num(ult_tpl.cooldown)) or 0
 									local cd_start = (type(p3.cooldown_view) == "table" and finite_num(p3.cooldown_view.start_ts))
 										or finite_num(p3.start_ts)
+									local cd_total = ultimate_cooldown(p3, cd_start, ult_tpl)
 									local cd_rem = 0
 									if mode == "cooldown" and cd_start ~= nil then
 										cd_rem = math.max(0, cd_total - (now_ui_ts - cd_start))
@@ -2698,8 +2704,8 @@ function BridgeCore.create(config)
 			cd_rem = nil
 		end
 
-		local target_mode = "point"
-		local controller_name = nil
+		local controller_name, controller, lookup_error
+		local entity_db = safe_require("entity_db")
 		local unusable_reason = nil
 
 		if mode == "locked" then
@@ -2720,11 +2726,13 @@ function BridgeCore.create(config)
 				local ult = type(he.hero) == "table" and type(he.hero.skills) == "table" and he.hero.skills.ultimate or nil
 				if type(ult) == "table" and type(ult.controller_name) == "string" then
 					controller_name = ult.controller_name
-					local entity_db = safe_require("entity_db")
 					if entity_db and type(entity_db.get_template) == "function" then
 						local ok_t, ut = pcall(entity_db.get_template, entity_db, controller_name)
-						if ok_t and type(ut) == "table" and ut.can_fire_fn == nil then
-							target_mode = "point_or_global"
+						if not ok_t then
+							lookup_error = tostring(ut)
+						elseif type(ut) == "table" then
+							controller = ut
+							cd_total = ultimate_cooldown(btn, cd_start_ts, controller)
 						end
 					end
 				end
@@ -2736,6 +2744,9 @@ function BridgeCore.create(config)
 					if not unusable_reason then
 						unusable_reason = "HERO_NO_ULTIMATE"
 					end
+				elseif not controller or type(controller.can_fire_fn) ~= "function" then
+					-- All 16 KR3 spells have a point predicate, including Wilbur.
+					unusable_reason = unusable_reason or (lookup_error and "INTERNAL_ERROR" or "ABILITY_UNAVAILABLE")
 				end
 			end
 		end
@@ -2745,7 +2756,7 @@ function BridgeCore.create(config)
 			slot = spec.slot,
 			id = spec.id,
 			kind = spec.kind,
-			target_mode = target_mode,
+			target_mode = "point",
 			controller_name = controller_name,
 			mode = mode,
 			ready = usable,
@@ -2766,9 +2777,8 @@ function BridgeCore.create(config)
 				end
 			end
 		end
-		local entity_db = safe_require("entity_db")
 		Air.ability(out, store, entity_db and entity_db.entities)
-		return out, btn
+		return out, btn, controller, lookup_error
 	end
 
 	local function collect_abilities(g, upgrades_info)
@@ -6236,12 +6246,13 @@ function BridgeCore.create(config)
 			return err_resp("INVALID_ABILITY", format_supported_abilities())
 		end
 
-		local info, btn = inspect_ability(g, spec)
+		local info, btn, controller, lookup_error = inspect_ability(g, spec)
 		if not info or not btn then
 			return err_resp("ABILITY_UNAVAILABLE", "Ability button not found: " .. spec.id)
 		end
 		if not info.usable then
-			return err_resp(info.unusable_reason or "ABILITY_UNAVAILABLE", "Ability cannot be cast: " .. tostring(info.unusable_reason), {
+			local reason = info.unusable_reason == "INTERNAL_ERROR" and lookup_error or info.unusable_reason
+			return err_resp(info.unusable_reason or "ABILITY_UNAVAILABLE", "Ability cannot be cast: " .. tostring(reason), {
 				ability = info,
 			})
 		end
@@ -6252,13 +6263,7 @@ function BridgeCore.create(config)
 		local wx = finite_num(params.x)
 		local wy = finite_num(params.y)
 		if wx == nil or wy == nil then
-			if info.target_mode == "point_or_global" then
-				local he = get_primary_gui_hero(g)
-				wx = (he and he.pos and finite_num(he.pos.x)) or 0
-				wy = (he and he.pos and finite_num(he.pos.y)) or 0
-			else
-				return err_resp("INVALID_PARAMS", "Fields 'x' and 'y' must be finite numbers for targeted ability " .. spec.id)
-			end
+			return err_resp("INVALID_PARAMS", "Fields 'x' and 'y' must be finite numbers for targeted ability " .. spec.id)
 		end
 
 		local store = g.store
@@ -6312,23 +6317,16 @@ function BridgeCore.create(config)
 				end
 			end
 		elseif spec.slot == 3 then
-			local he = get_primary_gui_hero(g)
-			if not he then
-				return err_resp("HERO_ABSENT", "Cannot cast hero ultimate without an active hero")
+			local ok_cf, allowed = pcall(controller.can_fire_fn, controller, wx, wy, store)
+			if not ok_cf then
+				return err_resp("INTERNAL_ERROR", "can_fire_fn error: " .. tostring(allowed))
 			end
-			local ult = type(he.hero) == "table" and type(he.hero.skills) == "table" and he.hero.skills.ultimate or nil
-			local entity_db = safe_require("entity_db")
-			if type(ult) == "table" and ult.controller_name and entity_db and type(entity_db.get_template) == "function" then
-				local ok_t, ut = pcall(entity_db.get_template, entity_db, ult.controller_name)
-				if ok_t and type(ut) == "table" and type(ut.can_fire_fn) == "function" then
-					local ok_cf, allowed = pcall(ut.can_fire_fn, ut, wx, wy, store)
-					if not ok_cf then
-						return err_resp("INTERNAL_ERROR", "can_fire_fn error: " .. tostring(allowed))
-					end
-					if not allowed then
-						return err_resp("INVALID_TERRAIN", "power_3 target rejected by hero ultimate can_fire_fn")
-					end
-				end
+			if not allowed then
+				local code, message = config.ultimate_rejection(info.controller_name, controller.can_fire_fn, wx, wy, P, GR)
+				return err_resp(code, message, {
+					reason = string.lower(code), controller_name = info.controller_name,
+					ability_id = spec.id, x = wx, y = wy,
+				})
 			end
 		end
 
