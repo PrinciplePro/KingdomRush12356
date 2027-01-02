@@ -88,6 +88,7 @@ local function require_sibling(name)
 end
 
 local Air = require_sibling("air")
+local Reinforce = require_sibling("reinforcements")
 local BridgeCore = {}
 
 function BridgeCore.create(config)
@@ -435,13 +436,16 @@ function BridgeCore.create(config)
 		return wait
 	end
 
-	-- A borrowed low-health edge is scoped to guarded advances. A stopped
-	-- binding is evidence for the next guarded request, never a move command.
-	local Retreat = {}
+	-- Private watches only collect evidence. Python still owns every command.
+	local Retreat, Orders = {}, {}
+
+	function Orders.clear()
+		M.tracker.retreat, M.tracker.reinforcements = nil, nil
+	end
 
 	function M.reset_tracker(reason)
 		end_queue_wait()
-		M.tracker.retreat = nil
+		Orders.clear()
 		M.tracker.queue_stop = nil
 		for k, v in pairs(LEAK_DEFAULTS) do M.auto_pause[k] = v end
 		M.tracker.battle_key = nil
@@ -503,13 +507,13 @@ function BridgeCore.create(config)
 			if done_fn and done_fn() then
 				return ticks, true
 			end
-			if Retreat.stepping and not Retreat.can_step(g, Retreat.stepping, true) then
+			if Orders.stepping and not Orders.can_step(g, Orders.stepping, true) then
 				return ticks, false
 			end
 			store.dt = dt
 			store.ts = (finite_num(store.ts) or 0) + dt
 			sim:do_tick()
-			if Retreat.stepping then Retreat.sample(g, true) end
+			if Orders.stepping then Orders.sample(g, true, true) end
 			-- A later, unrelated change must not cancel an unexplained debit or credit.
 			if purchase and store.player_gold ~= purchase.balance then purchase.invalid = true end
 			ticks = ticks + 1
@@ -2918,7 +2922,7 @@ function BridgeCore.create(config)
 		return a.id < b.id
 	end
 
-	local function poll_leaks(store, P, cfg)
+	local function poll_leaks(store, P, cfg, read_only)
 		local warn, crit = cfg.leak_danger_nodes, math.min(cfg.leak_critical_nodes, cfg.leak_danger_nodes)
 		local previous = M.tracker.leak_tracks
 		local tracks, lanes = {}, {}
@@ -2989,8 +2993,10 @@ function BridgeCore.create(config)
 				end
 			end
 		end
-		M.tracker.leak_tracks = tracks
-		M.tracker.leak_alert_tier = lanes
+		if not read_only then
+			M.tracker.leak_tracks = tracks
+			M.tracker.leak_alert_tier = lanes
+		end
 		return best
 	end
 
@@ -3776,13 +3782,13 @@ function BridgeCore.create(config)
 
 	-- Polls telemetry events (lives delta fallback, wave transitions, path activation, build completion,
 	-- tower blocking/destruction, hero death/revive, next-wave readiness) and evaluates all auto-pause triggers.
-	local function poll_events_and_auto_pause(g, settling)
+	local function poll_events_and_auto_pause(g, settling, stepped)
 		if M._microstep_depth > 0 and not settling then
 			return
 		end
 		if not is_in_active_battle(g) then
 			end_queue_wait()
-			M.tracker.retreat = nil
+			Orders.clear()
 			M.tracker.life_lost_pending = nil
 			M.tracker.tower_destroyed_pending = nil
 			return
@@ -3790,9 +3796,12 @@ function BridgeCore.create(config)
 		local store = g.store
 		local wait = M.tracker.queue_wait
 		local retreat = M.tracker.retreat
-		if retreat and (get_active_slot_idx() ~= 3 or is_notification_open(g) or is_pause_menu_open(g)
-			or is_gui_hidden(g) or (store.paused and retreat.running) or (not store.paused and not retreat.running)) then
-			M.tracker.retreat, retreat = nil, nil
+		local reinforcements = M.tracker.reinforcements
+		local watch = retreat or reinforcements
+		if watch and (get_active_slot_idx() ~= 3 or is_notification_open(g) or is_pause_menu_open(g)
+			or is_gui_hidden(g) or (store.paused and watch.running) or (not store.paused and not watch.running)) then
+			Orders.clear()
+			retreat, reinforcements = nil, nil
 		end
 		if wait and (store.paused or get_active_slot_idx() ~= 3 or is_notification_open(g) or is_pause_menu_open(g)) then
 			end_queue_wait()
@@ -4102,7 +4111,7 @@ function BridgeCore.create(config)
 				-- Native settlement ticks can expose a leak even without a
 				-- signal. Preserve the original pause and veto further writes.
 				local conflicts = M.tracker.other_pause_reasons or {}
-				if retreat then
+				if retreat or reinforcements then
 					for _,r in ipairs(conflicts) do if r == reason then return false end end
 				end
 				conflicts[#conflicts + 1] = reason
@@ -4143,7 +4152,10 @@ function BridgeCore.create(config)
 
 		if (cfg.new_enemy_type or cfg.leak_danger) and type(store.entities) == "table" then
 			local consume_edges = not settling and not trigger_reason
-			local best_leak = cfg.leak_danger and poll_leaks(store, path_db, cfg)
+			-- A guard may veto a cast on the same paused frame. It must not
+			-- advance native alarm history. Real simulation ticks still do.
+			local peek = settling and reinforcements and not stepped
+			local best_leak = cfg.leak_danger and poll_leaks(store, path_db, cfg, peek)
 			local new_type = nil
 
 			for _, e in pairs(store.entities) do
@@ -4201,10 +4213,14 @@ function BridgeCore.create(config)
 		if max_run > 0 and elapsed >= max_run then
 			hit("max_run_seconds", { elapsed_sim_seconds = round2(elapsed), limit = max_run })
 		end
+		-- Keep every native alert (including leak acknowledgement) ahead of
+		-- this private wakeup. A simultaneous unowned alert vetoes all writes.
+		if reinforcements then Reinforce.poll(g, reinforcements, hit) end
 
 		if trigger_reason then
 			M.tracker.queue_stop = end_queue_wait()
 			if retreat then retreat.running = false end
+			if reinforcements then reinforcements.running = false end
 			store.paused = true
 			M.tracker.was_paused = true
 			M.tracker.other_pause_reasons = others
@@ -4219,7 +4235,7 @@ function BridgeCore.create(config)
 		end
 	end
 
-	Retreat.sample = poll_events_and_auto_pause
+	Orders.sample = poll_events_and_auto_pause
 
 	-- ============================================================
 	-- Read-Only, Event & Pause Command Handlers
@@ -4504,7 +4520,8 @@ function BridgeCore.create(config)
 			screen = get_screen_name(),
 			in_battle = in_battle,
 			guarded_purchases = params.purchase_probe == true and true or nil,
-			simulation_ts = (params.purchase_probe == true or params.retreat_probe) and g and finite_num(g.store.tick_ts) or nil,
+			simulation_ts = (params.purchase_probe == true or params.retreat_probe or params.reinforcement_probe)
+				and g and finite_num(g.store.tick_ts) or nil,
 			active_slot_idx = slot_idx,
 			slot_1_protected = (slot_idx == 1),
 			paused = (g and type(g.store) == "table" and g.store.paused == true) or false,
@@ -4569,6 +4586,10 @@ function BridgeCore.create(config)
 			data.heroes = collect_heroes(g)
 			if params.retreat_probe and in_battle and slot_idx == 3 and data.paused then
 				Retreat.probe(g, data, params.retreat_probe)
+			end
+			if params.reinforcement_probe and in_battle and slot_idx == 3 and data.paused
+				and not (data.gui_hidden or data.notification_open or data.pause_menu_open) then
+				Reinforce.probe(g, data, params.reinforcement_probe, M.tracker.reinforcements)
 			end
 			data.abilities = collect_abilities(g, upgrades_info)
 			if in_battle and data.paused and not data.gui_hidden and #data.enemies > 0 then
@@ -4637,52 +4658,60 @@ function BridgeCore.create(config)
 	local function matches_frame(g, guard, stepping)
 		return type(guard) == "table" and guard.epoch == M.event_log.epoch
 			and g.store.paused == true and (stepping or g.store.tick == guard.tick)
-			and (not guard.retreat or stepping or (finite_num(guard.tick_ts) and finite_num(g.store.tick_ts)
+			and (not (guard.retreat or guard.reinforcements) or stepping or (finite_num(guard.tick_ts) and finite_num(g.store.tick_ts)
 				and math.abs(guard.tick_ts - g.store.tick_ts) <= 1e-9))
 			and get_active_slot_idx() == 3 and g == get_live_game() and is_in_active_battle(g)
 			and guard.event_seq == M.event_log.next_seq - 1
 			and not is_notification_open(g) and not is_pause_menu_open(g) and not is_gui_hidden(g)
-			and (not (guard.purchase_queue or guard.retreat) or (guard.lives == g.store.lives
+			and (not (guard.purchase_queue or guard.retreat or guard.reinforcements) or (guard.lives == g.store.lives
 				and M.tracker.battle_key == make_battle_key(g.store)))
 	end
 
-	local function same_reasons(observed, allow_low)
+	local function same_reasons(observed, stepping)
 		local actual = M.tracker.other_pause_reasons or {}
-		if type(observed) ~= "table" then return false end
-		if #observed ~= #actual and not (allow_low and #actual == #observed + 1
-			and actual[#actual] == "hero_low_hp") then return false end
+		if type(observed) ~= "table" or #observed > #actual then return false end
 		for i,reason in ipairs(observed) do
 			if actual[i] ~= reason then return false end
+		end
+		for i=#observed+1,#actual do
+			local reason = actual[i]
+			if not stepping or not ((reason == "hero_low_hp" and M.tracker.retreat and M.tracker.retreat.hit)
+				or (reason == "reinforcements_ready" and M.tracker.reinforcements and M.tracker.reinforcements.hit)) then
+				return false
+			end
 		end
 		return true
 	end
 
-	local function matches_pause(g, guard, stepping, moving)
+	local function matches_pause(g, guard, stepping, moving, casting)
 		local lap = M.tracker.last_auto_pause
 		if not matches_frame(g, guard, stepping) or not lap or lap.tick ~= guard.pause_tick then return false end
-		if guard.purchase_queue ~= true and not guard.retreat then
+		if guard.purchase_queue ~= true and not guard.retreat and not guard.reinforcements then
 			return lap.reason == "tower_blocked" and not M.tracker.other_pause_reasons
 		end
 		local stop = M.tracker.queue_stop
 		local r = M.tracker.retreat
-		if guard.retreat then
+		local w = M.tracker.reinforcements
+		if guard.retreat or guard.reinforcements then
 			if not stepping then
 				poll_events_and_auto_pause(g, true)
 				if not matches_frame(g, guard) then return false end
 			end
-			if not Retreat.matches(g.store, guard, moving, stepping) then return false end
-			if not guard.purchase_queue then stop = r.stop end
+			if guard.retreat and not Retreat.matches(g.store, guard, moving, stepping) then return false end
+			if guard.reinforcements and not Reinforce.matches(g, M.tracker.reinforcements, guard, casting, moving, stepping) then return false end
+			if not guard.purchase_queue then stop = (r or w).stop end
 		end
 		if not stop or lap.reason ~= guard.reason or stop.funds ~= guard.gold_stop
 			or stop.borrowed ~= guard.build_stop or stop.unblock ~= guard.unblock then return false end
 		local function owns(reason)
 			return (reason == "gold_threshold" and stop.funds)
 				or (reason == "hero_low_hp" and guard.retreat and r.hit ~= nil)
+				or (reason == "reinforcements_ready" and guard.reinforcements and w.hit ~= nil)
 				or (reason == "build_complete" and stop.borrowed)
 				or (reason == "tower_blocked" and guard.unblock == true and M.auto_pause.tower_blocked)
 		end
 		if not owns(lap.reason) then return false end
-		if not same_reasons(guard.other_pause_reasons, stepping and guard.retreat and r.hit) then return false end
+		if not same_reasons(guard.other_pause_reasons, stepping) then return false end
 		local blocked = lap.reason == "tower_blocked"
 		for _,reason in ipairs(M.tracker.other_pause_reasons or {}) do
 			if not owns(reason) then return false end
@@ -4690,7 +4719,7 @@ function BridgeCore.create(config)
 		end
 		return not guard.tower_id or blocked
 	end
-	Retreat.can_step = matches_pause
+	Orders.can_step = matches_pause
 
 	-- Re-read the exact menu, entity and rank even on a resume. A holder
 	-- identifies a location, not permission to act on a replacement entity.
@@ -4766,11 +4795,12 @@ function BridgeCore.create(config)
 			if type(guard) ~= "table" or params.paused or guard.epoch ~= M.event_log.epoch or is_notification_open(g) then
 				return err_resp("STALE_PAUSE", "Battle or UI changed before advance")
 			end
-			if guard.purchase_queue == true or guard.retreat or not guard.initial then
+			if guard.purchase_queue == true or guard.retreat or guard.reinforcements or not guard.initial then
 				local remaining = finite_num(guard.max_run_seconds)
 				local initial = guard.initial == true and not M.tracker.last_auto_pause
 					and not M.tracker.other_pause_reasons and matches_frame(g, guard)
 					and (not guard.retreat or Retreat.matches(store, guard))
+					and (not guard.reinforcements or Reinforce.matches(g, M.tracker.reinforcements, guard))
 				if not (initial or (not guard.initial and matches_pause(g, guard))) or not remaining or remaining <= 0
 					or remaining > M.auto_pause.max_run_seconds then
 					return err_resp("STALE_PAUSE", "Stop or remaining time changed before resume")
@@ -4790,13 +4820,17 @@ function BridgeCore.create(config)
 					M.tracker.retreat.running = true
 					M.tracker.retreat.hit = nil
 				end
+				if guard.reinforcements then
+					local w = M.tracker.reinforcements
+					w.running, w.hit, w.cast = true, nil, nil
+				end
 				M.auto_pause.max_run_seconds = remaining
 				M.tracker.last_auto_pause = nil
 				M.tracker.other_pause_reasons = nil
 			end
 		else
 			end_queue_wait()
-			M.tracker.retreat = nil
+			Orders.clear()
 		end
 		M.tracker.queue_stop = nil
 		store.paused = params.paused
@@ -4832,12 +4866,13 @@ function BridgeCore.create(config)
 			return err_resp("STALE_PAUSE", "Battle or UI changed before configuration")
 		end
 		local guard = params.queue_guard
-		local retreat
+		local retreat, reinforcements
 		if guard then
 			local lap = M.tracker.last_auto_pause or {}
 			if not matches_frame(g, guard) or guard.previous_reason ~= lap.reason or guard.previous_tick ~= lap.tick
 				or not same_reasons(guard.previous_others)
-				or (not guard.take_block and (guard.purchase_queue or not guard.retreat) and not matches_head(g.store, guard.head)) then
+				or (not guard.take_block and (guard.purchase_queue or not (guard.retreat or guard.reinforcements))
+					and not matches_head(g.store, guard.head)) then
 				return err_resp("STALE_PAUSE", "Battle frame or queue head changed before configuration")
 			end
 			if guard.take_block and (lap.reason ~= "tower_blocked" or lap.tick ~= g.store.tick or params.clear_last
@@ -4849,9 +4884,13 @@ function BridgeCore.create(config)
 				retreat = Retreat.bind(g, guard, params)
 				if not retreat then return err_resp("STALE_PAUSE", "Hero or retreat destination changed") end
 			end
+			if guard.reinforcements then
+				reinforcements = Reinforce.bind(g, guard, params)
+				if not reinforcements then return err_resp("STALE_PAUSE", "Reinforcement preconditions changed") end
+			end
 		end
 		end_queue_wait()
-		M.tracker.retreat = nil
+		Orders.clear()
 		M.tracker.queue_stop = guard and guard.take_block and {funds=false, borrowed=false, unblock=true} or nil
 		local bool_fields = {
 			"enabled",
@@ -4921,6 +4960,7 @@ function BridgeCore.create(config)
 		end
 
 		M.tracker.retreat = retreat
+		M.tracker.reinforcements = reinforcements
 		if guard and guard.take_block then
 			-- No initial unpause here. Settlement polls must charge only this
 			-- invocation's click/purchase ticks, starting at the inherited stop.
@@ -6075,8 +6115,22 @@ function BridgeCore.create(config)
 		if not ok_w then
 			return err_resp(code_w, msg_w)
 		end
+		local guard = params.pause_guard
+		if guard ~= nil then
+			-- The manual resolver accepts aliases and prioritizes slot. No such
+			-- ambiguity is allowed for an automatic cast.
+			if type(guard) ~= "table" or not guard.reinforcements or params.ability_id ~= "power_2"
+				or params.slot ~= 2 or type(params.x) ~= "number" or type(params.y) ~= "number" then
+				return err_resp("INVALID_PARAMS", "Only an explicit power_2 cast can be guarded")
+			end
+			if not matches_pause(g, guard, false, false, true) then
+				return err_resp("STALE_PAUSE", "Reinforcement stop changed before cast")
+			end
+		elseif M.tracker.reinforcements then
+			return err_resp("STALE_PAUSE", "Missing reinforcement guard")
+		end
 		local spec = resolve_ability_spec(params)
-		if not spec then
+		if not spec or (guard and (spec.slot ~= 2 or spec.id ~= "power_2" or spec.key ~= "power_2")) then
 			return err_resp("INVALID_ABILITY", format_supported_abilities())
 		end
 
@@ -6141,7 +6195,7 @@ function BridgeCore.create(config)
 			if not valid then
 				return err_resp("INVALID_TERRAIN", "power_1 target is not near a valid path or water tile")
 			end
-		elseif spec.slot == 2 then
+		elseif spec.slot == 2 and not guard then
 			local nf_rally = rawget(_G, "NF_RALLY")
 			local t_land = rawget(_G, "TERRAIN_LAND")
 			local t_ice = rawget(_G, "TERRAIN_ICE")
@@ -6176,7 +6230,12 @@ function BridgeCore.create(config)
 			end
 		end
 
-		btn:fire(wx, wy)
+		if guard then
+			local code = Reinforce.cast(g, M.tracker.reinforcements, info, btn, wx, wy)
+			if code then return err_resp(code, "Cannot verify reinforcement cast") end
+		else
+			btn:fire(wx, wy)
+		end
 		local after_info = inspect_ability(g, spec)
 
 		return {
@@ -6324,7 +6383,8 @@ function BridgeCore.create(config)
 		local target_holder_id = info.target_holder_id
 		local guard = params.pause_guard
 		if guard ~= nil and (not matches_pause(g, guard) or info.kind ~= "tower_unblock"
-			or ((guard.purchase_queue or guard.retreat) and (guard.unblock ~= true or guard.holder_id ~= target_holder_id))
+			or ((guard.purchase_queue or guard.retreat or guard.reinforcements)
+				and (guard.unblock ~= true or guard.holder_id ~= target_holder_id))
 			or guard.tower_id ~= target_tower_id) then
 			return err_resp("STALE_PAUSE", "Tower or stop changed before click")
 		end
@@ -6882,30 +6942,34 @@ function BridgeCore.create(config)
 		local store = g and g.store
 		local gold_before = store and finite_num(store.player_gold)
 		local guard = type(req.params) == "table" and req.params.pause_guard
-		local protected = type(guard) == "table" and guard.retreat ~= nil
-		local r = M.tracker.retreat
-		if protected and (not r or r.owner ~= client) then
-			local stale = err_resp("STALE_PAUSE", "Retreat scope expired")
+		local r, w = M.tracker.retreat, M.tracker.reinforcements
+		local protected = type(guard) == "table" and (guard.retreat ~= nil or guard.reinforcements ~= nil)
+		if type(guard) == "table" and (protected or w) and
+			((r ~= nil) ~= (guard.retreat ~= nil) or (w ~= nil) ~= (guard.reinforcements ~= nil)
+			or (r and r.owner ~= client) or (w and w.owner ~= client)) then
+			local stale = err_resp("STALE_PAUSE", "Standing order scope expired or changed")
 			stale.id = req.id
 			return stale
 		end
 		-- Only guarded traffic uses the stopped evidence. The session drains
 		-- its event cursor on handoff, never between automatic commands.
-		if r and not r.running and r.owner == client and req.cmd == "get_events" then
-			M.tracker.retreat = nil
+		local watch = r or w
+		if watch and not watch.running and watch.owner == client and req.cmd == "get_events" then
+			Orders.clear()
 		end
-		Retreat.stepping = protected and guard
+		Orders.stepping = protected and guard
 		local ok, resp = pcall(handler, req.params)
-		Retreat.stepping = false
-		if ok and resp.ok and req.cmd == "configure_auto_pause" and M.tracker.retreat then
-			M.tracker.retreat.owner = client
+		Orders.stepping = false
+		if ok and resp.ok and req.cmd == "configure_auto_pause" then
+			if M.tracker.retreat then M.tracker.retreat.owner = client end
+			if M.tracker.reinforcements then M.tracker.reinforcements.owner = client end
 		end
 		local payment = purchase
 		purchase = nil
 		if not ok then
 			resp = err_resp("INTERNAL_ERROR", tostring(resp))
 		end
-		if resp.ok and store and type(guard) == "table" and (guard.purchase_queue or guard.retreat)
+		if resp.ok and store and type(guard) == "table" and (guard.purchase_queue or protected)
 			and req.cmd ~= "set_paused" then
 			local checked, failure = pcall(poll_events_and_auto_pause, g, true)
 			if not checked then resp = err_resp("INTERNAL_ERROR", tostring(failure)) end
@@ -6919,10 +6983,14 @@ function BridgeCore.create(config)
 				wave = finite_num(store.wave_group_number),
 				gold_before = gold_before, gold_after = finite_num(store.player_gold),
 			}
-			if type(guard) == "table" and guard.retreat and req.cmd ~= "set_paused" then
+			if protected and (req.cmd ~= "set_paused" or (w and not resp.ok)) then
 				-- A veto can interrupt a click burst before a new board read.
 				receipt.other_pause_reasons = M.tracker.other_pause_reasons
 				receipt.retreat_hit = M.tracker.retreat and M.tracker.retreat.hit
+				if w then
+					receipt.reinforcement_hit = w.hit
+					if req.cmd == "cast_ability" then receipt.cast = w.cast end
+				end
 				if req.cmd == "move_hero" and resp.ok then
 					local h = store.entities[resp.data.hero_id]
 					receipt.hero_id = h.id
@@ -6953,7 +7021,7 @@ function BridgeCore.create(config)
 				resp.error.detail.receipt = receipt
 			end
 		end
-		if protected and not resp.ok then M.tracker.retreat = nil end
+		if protected and not resp.ok then Orders.clear() end
 		resp.id = req.id
 		return resp
 	end
@@ -6986,9 +7054,10 @@ function BridgeCore.create(config)
 
 	local function close_client(idx)
 		local c = M.clients[idx]
-		if c and M.tracker.retreat and M.tracker.retreat.owner == c then
+		local watch = M.tracker.retreat or M.tracker.reinforcements
+		if c and watch and watch.owner == c then
 			end_queue_wait()
-			M.tracker.retreat = nil
+			Orders.clear()
 		end
 		if c and c.sock then
 			pcall(c.sock.close, c.sock)

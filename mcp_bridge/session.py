@@ -31,6 +31,7 @@ from tactics.notes import (
 )
 from tactics.positioning import rally_points
 from tactics.purchases import PurchaseQueue
+from tactics.reinforcements import Reinforcements
 from tactics.retreat import HeroRetreat
 from tactics.topology import (
     _build_sampled_paths,
@@ -677,6 +678,9 @@ class TacticalSession:
             cmd = order["cmd"]
             if isinstance(order.get("pause_guard"), dict) and "retreat" in order["pause_guard"]:
                 raise BridgeCommandError("INVALID_PARAMS", "A retreat guard is private to execute()")
+            if ("pause_guard" in order and order["cmd"] == "cast_ability"
+                    or isinstance(order.get("pause_guard"), dict) and "reinforcements" in order["pause_guard"]):
+                raise BridgeCommandError("INVALID_PARAMS", "A reinforcement guard is private to execute()")
             if cmd not in ALLOWED_ACT_COMMANDS:
                 raise BridgeCommandError(
                     "DISALLOWED_COMMAND",
@@ -887,11 +891,14 @@ class TacticalSession:
         return None
 
     def _wait_for_stop(self, deadline: float, *, started_gui_hidden: bool, poll_epoch: int | None,
-                       purchase_probe: bool = False, retreat_probe: bool = False) -> tuple[dict[str, Any], str]:
+                       purchase_probe: bool = False, retreat_probe: bool = False,
+                       reinforcement_probe: bool = False) -> tuple[dict[str, Any], str]:
         """Poll until the battle stops. Always returns the frame that stopped it."""
         probe = {"purchase_probe": True} if purchase_probe else {}
         if retreat_probe:
             probe["retreat_probe"] = True
+        if reinforcement_probe:
+            probe["reinforcement_probe"] = True
         while time.monotonic() < deadline:
             time.sleep(self.poll_interval)
             st = self._call_bridge("get_state", allow_wave_peek=False, poll_epoch=poll_epoch, **probe)
@@ -928,6 +935,7 @@ class TacticalSession:
         error = None
         purchase = cmd in ("build_tower", "upgrade_tower", "buy_tower_power")
         move = cmd == "move_hero"
+        cast = cmd == "cast_ability"
         try:
             if cmd == "set_paused":
                 response = self._call_bridge("set_paused", False, pause_guard=params["pause_guard"])
@@ -937,14 +945,20 @@ class TacticalSession:
                 executor.queue.unconfirmed = True
             if move:
                 executor.retreat.unconfirmed = True
+            if cast:
+                executor.reinforcements.unconfirmed = True
             executor.accept(cmd, response)
-            if purchase or move:
+            if purchase or move or cast:
                 fresh = self._call_bridge("get_state", allow_wave_peek=False, **executor.probe())
                 self._require_slot3(fresh)
                 if self._extract_battle_key(fresh) != self._battle_key:
                     error = "UNSETTLED"
+                    if cast:
+                        raise BridgeCommandError(error, "Battle changed while confirming reinforcements")
                 elif move:
                     executor.confirm_move(fresh)
+                elif cast:
+                    executor.confirm_cast(fresh)
                 else:
                     executor.confirm_purchase(fresh, response)
                 return fresh
@@ -955,11 +969,13 @@ class TacticalSession:
                 executor.note_conflicts(response.get("receipt"))
             if move and error in ("INTERNAL_ERROR", "RECEIPT_UNAVAILABLE"):
                 executor.retreat.unconfirmed = True
+            if cast and error in ("INTERNAL_ERROR", "RECEIPT_UNAVAILABLE", "UNSETTLED"):
+                executor.reinforcements.unconfirmed = True
             raise
         except (BridgeConnectionError, BridgeProtocolError):
             # Keep the original exception until _keep_run_on_error has saved
             # the interrupted run. The caller must see the unknown settlement.
-            if (purchase or move) and response:
+            if (purchase or move or cast) and response:
                 error = "UNSETTLED"  # Native receipt available, final board read failed.
             else:
                 error = executor.handoff = "RECEIPT_UNAVAILABLE"
@@ -967,6 +983,8 @@ class TacticalSession:
                     executor.queue.unconfirmed = True
                 if move:
                     executor.retreat.unconfirmed = True
+                if cast:
+                    executor.reinforcements.unconfirmed = True
             raise
         finally:
             if self._recorder is not None:
@@ -982,6 +1000,12 @@ class TacticalSession:
                     if move:
                         trigger = dict(trigger, reason="hero_low_hp", tick=executor.retreat.hit["tick"],
                                        pause_reason=trigger["reason"], pause_tick=trigger["tick"])
+                    if cast:
+                        trigger = dict(trigger, reason="reinforcements_ready", tick=executor.reinforcements.hit["tick"],
+                                       pause_reason=trigger["reason"], pause_tick=trigger["tick"],
+                                       reinforcement_hit=executor.reinforcements.hit)
+                        if executor.reinforcements.unconfirmed:
+                            response = {**response, "cast_unconfirmed": True, "settlement": "unknown"}
                     if cmd == "set_paused":
                         for key in ("gold_threshold", "build_complete", "borrow_build", "max_run_seconds"):
                             if key in guard:
@@ -1068,12 +1092,14 @@ class TacticalSession:
         if queue and gold_trigger is not None:
             raise BridgeCommandError("INVALID_PARAMS", "purchase_queue cannot be combined with gold_trigger")
         retreat = next((o for o in orders or () if isinstance(o, HeroRetreat)), None)
-        if retreat:
-            if hero_low_hp is not None:
-                raise BridgeCommandError("INVALID_PARAMS", "hero_retreat cannot be combined with hero_low_hp")
+        reinforcements = next((o for o in orders or () if isinstance(o, Reinforcements)), None)
+        if retreat and hero_low_hp is not None:
+            raise BridgeCommandError("INVALID_PARAMS", "hero_retreat cannot be combined with hero_low_hp")
+        if retreat or reinforcements:
             required = {"hero_died", "hero_ready", "leak_danger", "life_lost", "tower_blocked", "tower_destroyed"}
             if not required.issubset(triggers):
-                raise BridgeCommandError("INVALID_PARAMS", f"hero_retreat requires pause_on events {sorted(required)}")
+                kind = "hero_retreat" if retreat else "reinforcements"
+                raise BridgeCommandError("INVALID_PARAMS", f"{kind} requires pause_on events {sorted(required)}")
         self._check_execute_args(max_sec, triggers, **settings)
         if orders is None:
             return self._advance(max_sec, triggers, settings, include_map, watchdog_override, None)
@@ -1082,12 +1108,16 @@ class TacticalSession:
             raise BridgeCommandError("INVALID_PARAMS", "Standing orders require a finite time budget")
         if unblock and "tower_blocked" not in triggers:
             raise BridgeCommandError("INVALID_PARAMS", "tower_unblock requires tower_blocked and a finite time budget")
-        executor = Executor(unblock, queue, build_complete="build_complete" in triggers, retreat=retreat)
+        executor = Executor(unblock, queue, build_complete="build_complete" in triggers, retreat=retreat,
+                            reinforcements=reinforcements)
         # A reconnect may be a different process even with the same numeric epoch.
         self._retry_reads = False
         try:
             return self._advance(max_sec, triggers, settings, include_map, watchdog_override, executor)
         except BridgeError as exc:
+            if reinforcements:
+                # No final event drain on this exit. Retire the owning connection.
+                self._client.close()
             if isinstance(exc, BridgeCommandError):
                 detail = exc.detail if isinstance(exc.detail, dict) else {}
                 exc.detail = {**detail, "standing_orders": executor.report(exc.code)}
@@ -1155,6 +1185,8 @@ class TacticalSession:
                                                        reserve_gold=executor.queue.order.reserve_gold))
             if executor.retreat:
                 config["standing_orders"].append(executor.retreat.spec)
+            if executor.reinforcements:
+                config["standing_orders"].append(executor.reinforcements.spec)
             self._require_slot3(st_pre)
             start_wall = time.monotonic()
             if not initial_guard.get("take_block"):

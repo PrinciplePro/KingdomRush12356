@@ -423,6 +423,11 @@ class BlackboxRecorder:
             }
             if ok and cmd == "click_entity":
                 automatic["status"] = "releasing" if result.get("target_tower_releasing") is True else "cleared"
+            if cmd == "cast_ability":
+                automatic.update(pick(trigger, "pause_reason", "pause_tick", "reinforcement_hit"))
+                automatic.update(pick(result, "ability_id", "slot", "target", "cast_unconfirmed"))
+                if ok:
+                    automatic["status"] = "cast_confirmed"
             if cmd == "move_hero":
                 automatic.update(pick(trigger, "pause_reason", "pause_tick"))
                 automatic.update(pick(result, "hero_id", "rally_pos", "near_tower", "offset", "path_index"))

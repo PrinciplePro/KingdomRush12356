@@ -1,13 +1,13 @@
 # HANDOFF.md — Kingdom Rush tactical companion
 
-**2027-01-01 · P1, P2 and P3a accepted and frozen · P3b pending plan approval** · [Safety and contribution rules](AGENTS.md) · [Source and test index](CONTEXT_MAP.md#where-to-look)
+**2027-01-01 · P1, P2, P3a and P3b accepted and frozen · P3c on hold** · [Safety and contribution rules](AGENTS.md) · [Source and test index](CONTEXT_MAP.md#where-to-look)
 
 ## Start here
 
-1. Run `git status --short` first in `D:\My Coding\KingdomRush12356`. Preserve the actual working tree. Commit `438e172` contains P0 and P1. Commit `1f5ae20` contains P2, both live-test fixes, regressions and the approved tool snapshot.
-2. Preserve the [P2 contract](P2_PURCHASE_QUEUE.md), [P3a acceptance](#p3a-acceptance) and [combined behavior](CONTEXT_MAP.md#standing-orders). The baseline is 313 passing offline tests and 19 reviewed snapshots.
-3. **P3b is a proposal only.** Keep P3c deferred. Leave Steam files, saves, the external sandbox, prompts, SOPs and reports untouched. The live sessions below are historical. Check the actual title, slot and board again before any separately authorized live work.
-4. For future engineering work, follow [AGENTS.md](AGENTS.md) and [verification](#verification). Preserve the working snapshots before editing. No snapshot replacement or live retest is pending for P3a.
+1. Run `git status --short` first in `D:\My Coding\KingdomRush12356`. Preserve the actual working tree. Commit `438e172` contains P0 and P1. Commit `1f5ae20` contains P2, both live-test fixes, regressions and the approved tool snapshot. Commit `664b783` contains P3a and the waypoint cache fix.
+2. Preserve the [P2 contract](P2_PURCHASE_QUEUE.md), [P3a acceptance](#p3a-acceptance), [P3b acceptance](#p3b-acceptance) and [combined behavior](CONTEXT_MAP.md#standing-orders). The baseline is 338 passing offline tests and 19 reviewed snapshots.
+3. **P3c requires separate approval.** Leave Steam files, saves, the external sandbox, prompts, SOPs and reports untouched. The live sessions below are historical. Check the actual title, slot and board again before any separately authorized live work.
+4. For future engineering work, follow [AGENTS.md](AGENTS.md) and [verification](#verification). Preserve the working snapshots before editing. No snapshot replacement or live retest is pending through P3b.
 
 ## Standing orders
 
@@ -29,9 +29,9 @@ The design is **方案 B-轻**. The AI chooses each goal and target. A local exe
 
 ### P2 accepted behavior
 
-- Only `execute(standing_orders=...)` grants authority. Omitted, null or empty orders keep the legacy payloads and blackbox format. Supply at most one order of each type. P1 and P3a require the `tower_blocked` trigger. Omit `gold_trigger` with a queue, including an explicit zero.
+- Only `execute(standing_orders=...)` grants authority. Omitted, null or empty orders keep the legacy payloads and blackbox format. Supply at most one order of each type. P1, P3a and P3b require the `tower_blocked` trigger. Omit `gold_trigger` with a queue, including an explicit zero.
 - The queue holds 1–16 FIFO items for `build_tower`, `upgrade_tower` (including paid `tw_unblock`) or `buy_tower_power`. Use the exact holder string and native template or power. Recheck price, cap and reserve on each step. A funded next item can execute at the same stop. Construction uses a guarded native completion stop. An explicit caller request for completion always hands back.
-- Validate all simultaneous reasons before any automatic action. With both orders, click first, then recheck the head. Do not buy on a still-blocked tower. Keep one budget across clicks, purchases and resumes. An empty queue drops its internal triggers and continues within the remaining time, retaining P1 if authorized.
+- Validate all simultaneous reasons before any automatic action. For P1 with P2, click first, then recheck the head. Do not buy on a still-blocked tower. Keep one budget across clicks, purchases and resumes. An empty queue drops its internal triggers and continues within the remaining time, retaining P1 if authorized.
 - On handoff read `standing_orders.executed`, `remaining`, `resumes` and `handoff`. On an execution error check `error.detail.standing_orders`. A retained head flagged `head_unconfirmed` may already have taken effect. Inspect the tower, rank, spent gold and balance before deciding what to authorize next. No automatic retry or carry-over.
 
 ### P2 acceptance evidence
@@ -52,9 +52,9 @@ The [P2 record](P2_PURCHASE_QUEUE.md) indexes the local logs, receipts and CSV f
 
 ### P3a acceptance
 
-The user authorized freezing P3a after the targeted KR1 retest passed. A single `hero_retreat` names one living non-clone hero, an explicit HP fraction `0 < hp_lte < 1`, an exact destination and `max_actions=1`. Omit `hero_low_hp`, including zero. Keep `hero_died`, `hero_ready`, `leak_danger`, `life_lost`, `tower_blocked` and `tower_destroyed` enabled. Initial low HP hands back without advancing. Only an authorized low-HP edge can trigger the move. No automatic return to combat or ability casts. `power_1` and `power_3` remain permanently manual.
+The user authorized freezing P3a after the targeted KR1 retest passed. A single `hero_retreat` names one living non-clone hero, an explicit HP fraction `0 < hp_lte < 1`, an exact destination and `max_actions=1`. Omit `hero_low_hp`, including zero. Keep `hero_died`, `hero_ready`, `leak_danger`, `life_lost`, `tower_blocked` and `tower_destroyed` enabled. Initial low HP hands back without advancing. Only an authorized low-HP edge can trigger the move. Retreat never returns the hero to combat or casts an ability. `power_1` and `power_3` remain permanently manual.
 
-An unowned reason vetoes all follow-ups. Otherwise a witnessed retreat takes priority over unblock and FIFO purchases, including low HP detected during settlement. All three orders share 32 actions, 8 resumes and one deadline. A confirmed rally order is `move_accepted`. Verify actual arrival separately. Inspect the hero before any new decision if `move_unconfirmed` is set. Never replay an order from the report.
+An unowned reason vetoes all follow-ups. Otherwise a witnessed retreat takes priority over reinforcements, unblock and FIFO purchases, including low HP detected during settlement. All four orders share 32 actions, 8 resumes, one simulation deadline and one watchdog. A confirmed rally order is `move_accepted`. Verify actual arrival separately. Inspect the hero before any new decision if `move_unconfirmed` is set. Never replay an order from the report.
 
 | Verification | Result |
 | --- | --- |
@@ -63,6 +63,21 @@ An unowned reason vetoes all follow-ups. Otherwise a witnessed retreat takes pri
 | KR1 L12 Slot 3 targeted retest | Five alternating probes at tick 3354. After low-HP handoff at 4806, manual movement reached (748,299) by sample 5121. At 5212 a new order witnessed 191/270 HP, accepted T6 back (703,111) and resumed once. First sample there was 5340. Paused at 5781 with 20/20 lives and 270/270 HP. All 16 action records matched, Slot 1 unchanged. |
 
 Both sessions used the repository MCP server with a live KR1 bridge, difficulty 3 and isolated data directories. Low HP during settlement, KR2/KR3 and failure injection have offline coverage only. Local evidence under ignored `runs/` includes `p3a_kr1_l12_live_20270101_1909/report.md`, `p3a_waypoints_0011bd09/verification.md` and `p3a_kr1_l12_retest_20270101_1956/report.md`.
+
+### P3b acceptance
+
+The user approved the tool snapshot, then accepted the KR1 Slot 3 smoke test and froze P3b. One [conditional reinforcement order](CONTEXT_MAP.md#conditional-reinforcements) permits only `ability_id="power_2"` with integer `slot=2`. Specify `blocked_ground` or `ground_intercept`, an active path, inclusive node interval, exact world point, radius, enemy count and `max_actions` of 1–8. Keep the six P3a protections enabled. A ready match at entry hands back immediately. Every leak alarm vetoes all automatic actions and resume.
+
+A `cast_confirmed` report proves the native cast and same-frame cooldown. Check the receipt and fresh paused board. The bridge does not enumerate spawned reinforcement IDs. On `cast_unconfirmed`, settlement is unknown and no cast can be retried. Unused counts expire on return. Disconnect clears the watch.
+
+| KR1 L12 campaign, difficulty 3, Slot 3 | Evidence |
+| --- | --- |
+| Preflight and cap | Calls 003 and 015 rejected bad terrain, 004 rejected a locked ability and 017 handed back an initial match without advancing. Call 022 cast twice in 60 s, 10.001553 s apart on `store.ts`. No third cast or carry-over to the no-order control. |
+| Reconciliation | 121 main records included 89 successful standing-order writes. All 18 casts (15 intercepts, 3 blocked) confirmed without stepping. Also 18 purchases (5 with concurrent income), 6 unblock bursts, 4 retreats and 43 resumes. Four separate manual `power_1` casts bring the total to 125. |
+| Combined protection | Call 070 handled 2 casts, 4 unblock bursts, 2 purchases, 1 retreat and 7 resumes in one 45 s window. All 18 leak stops under reinforcement authority, 11 involving flyers, handed back with no further automatic writes. Call 068 stopped two ticks after a cast. |
+| Timing and final state | All 43 resumes preserved the deadline. Calls 022 and 049 ended one 60 Hz tick beyond the integer duration, consistent with native frame rounding. Paused on `leak_danger` at wave 9/15, tick 25610, 20/20 lives, 353 gold and 370/370 hero HP. No leaks or hero deaths. Slot 1 hash unchanged. |
+
+The smoke used the repository MCP server's `list_tools` and `call_tool` with live Lua and isolated data. The external client still listed P3a, so its refreshed stdio path remains unverified. Exact simultaneous collisions, triggers during settlement, disconnects, lost receipts and KR2/KR3 have offline coverage only. Local evidence under ignored `runs/` includes `p3b_offline_3a3c1075/` (pre-approval verification, native traces, hashes and `full_approved.log`) and `p3b_kr1_l12_live_20270101_2048/` (`report.md`, `audit.json`, per-call traces and `post_close.json`).
 
 ## Earlier geometry and combat work
 
@@ -95,7 +110,7 @@ The corrected geometry also recovered short intersections in KR1 L09, L11 and L1
 .\.venv\Scripts\python.exe -m mcp_bridge.server --data-dir "D:\My Coding\AI-GamePlay-Sandbox\KingdomRushPlay"
 ```
 
-For a future approved live check, restart the game through Steam after Lua changes. Restart the MCP process after Python changes and refresh the client's tool list. Verify the actual tool schema and Lua capabilities. The bridge version `0.9.0` alone cannot identify the installed changes. P2 requires `guarded_purchases=true` on the internal purchase probe. Use a fresh repository-local data directory for isolated tests. The sandbox path above is the normal gameplay configuration.
+For a future approved live check, restart the game through Steam after Lua changes. Restart the MCP process after Python changes and refresh the client's tool list. Verify the actual tool schema and Lua capabilities. The bridge version `0.9.0` alone cannot identify the installed changes. P2 requires `guarded_purchases=true` on the internal purchase probe. P3b requires `reinforcements` in the `execute` schema and `guarded_reinforcements=true` on the internal paused Slot 3 reinforcement probe. Use a fresh repository-local data directory for isolated tests. The sandbox path above is the normal gameplay configuration.
 
 ## Gameplay workspace
 
@@ -118,15 +133,16 @@ For a future approved live check, restart the game through Steam after Lua chang
 
 ## Verification
 
-From the repository root use the project environment. P1 passed 226 full tests and P2 passed 273. P3a added 36 tests and four cache regressions. The retreat and positioning suite passed **49/49**. Full runs with a candidate directory and with `KR_SNAPSHOT_OUT` unset each passed **313/313**, zero skips.
+From the repository root use the project environment. P1 passed 226 full tests and P2 passed 273. P3a added 36 tests and four cache regressions. The retreat and positioning suite passed **49/49**. P3a full runs with a candidate directory and with `KR_SNAPSHOT_OUT` unset each passed **313/313**, zero skips. P3b added 25 tests. After replacing only the approved tool snapshot, the full suite passed **338/338** with `KR_SNAPSHOT_OUT` unset, zero skips.
 
 ```powershell
+.\.venv\Scripts\python.exe -B -m unittest tests.test_reinforcements
 .\.venv\Scripts\python.exe -B -m unittest tests.test_hero_retreat tests.test_hero_positions
 .\.venv\Scripts\python.exe -B -m unittest tests.test_purchase_queue tests.test_standing_orders tests.test_standing_orders_lua tests.test_standing_orders_baseline tests.test_batch3c tests.test_contracts
 .\.venv\Scripts\python.exe -B -m unittest discover -s tests
 ```
 
-- **Snapshots.** The 19 reviewed files cover six responses per title (`idle`, `busy`, `card`, `writes`, `errors`, `tool_text`) and [mcp_tools.json](tests/snapshots/mcp_tools.json). P3a changed only the approved tool snapshot (+101/−2). Its accepted SHA-256 is `040FF10C8860F02A3DF82A48CA21FB8CE958DFF054276DCD6C9B192F5BB68410`. All 19 working files, cache fix baselines and candidates matched byte for byte.
+- **Snapshots.** The 19 reviewed files cover six responses per title (`idle`, `busy`, `card`, `writes`, `errors`, `tool_text`) and [mcp_tools.json](tests/snapshots/mcp_tools.json). P3a changed only the approved tool snapshot (+101/−2). P3b changed only the approved `execute` schema in the same file (+78/−2). Its current SHA-256 is `A284C76B93FACE3ABD19ECE68CDE822762FEA63ED45F47BB1441C821D01F9F8F`. The other 18 files match the P3a baseline byte for byte.
 - **Approval gate.** Freeze the actual working files at task start. Put `KR_SNAPSHOT_OUT` in a separate, fresh, existing system-temp directory. Run the full suite. [snapshots.py](tests/support/snapshots.py) still compares candidates to the reviewed files and truncates failure output at 80 lines. Compare the two directories independently, including added and removed files. Show complete diffs and wait. Only after explicit approval replace the named files, clear the temporary variable and rerun the full suite.
 
 ### Earlier verification

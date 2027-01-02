@@ -208,6 +208,78 @@
       "title": "PurchaseQueue",
       "type": "object"
      },
+     "Reinforcements": {
+      "additionalProperties": false,
+      "description": "Cast only power_2 when ready. Count living blockable ground enemies on the named path\nwithin both the inclusive node interval and the world-space radius of (x,y).\nblocked_ground requires a living friendly blocker. ground_intercept requires an unblocked,\nunstunned enemy with positive speed. An initially satisfied condition hands back without casting.",
+      "properties": {
+       "ability_id": {
+        "const": "power_2",
+        "type": "string"
+       },
+       "condition": {
+        "enum": [
+         "blocked_ground",
+         "ground_intercept"
+        ],
+        "type": "string"
+       },
+       "max_actions": {
+        "maximum": 8,
+        "minimum": 1,
+        "type": "integer"
+       },
+       "min_enemies": {
+        "exclusiveMinimum": 0,
+        "type": "integer"
+       },
+       "node_max": {
+        "exclusiveMinimum": 0,
+        "type": "integer"
+       },
+       "node_min": {
+        "exclusiveMinimum": 0,
+        "type": "integer"
+       },
+       "path_index": {
+        "exclusiveMinimum": 0,
+        "type": "integer"
+       },
+       "radius": {
+        "exclusiveMinimum": 0,
+        "type": "number"
+       },
+       "slot": {
+        "const": 2,
+        "type": "integer"
+       },
+       "type": {
+        "const": "reinforcements",
+        "type": "string"
+       },
+       "x": {
+        "type": "number"
+       },
+       "y": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "type",
+       "ability_id",
+       "slot",
+       "condition",
+       "path_index",
+       "node_min",
+       "node_max",
+       "x",
+       "y",
+       "radius",
+       "min_enemies",
+       "max_actions"
+      ],
+      "title": "Reinforcements",
+      "type": "object"
+     },
      "RetreatPoint": {
       "additionalProperties": false,
       "properties": {
@@ -409,12 +481,13 @@
      "standing_orders": {
       "anyOf": [
        {
-        "description": "This execute only, at most one of each type. tower_unblock requires tower_blocked. purchase_queue buys FIFO at menu prices, keeping reserve_gold unspent. Omit gold_trigger when queuing. Use exact holder strings and menu templates or powers. Explicit build_complete and unowned stops hand back. hero_retreat moves one living non-clone once at hp/max <= hp_lte. Omit hero_low_hp. Keep hero_died, hero_ready, leak_danger, life_lost, tower_blocked and tower_destroyed enabled. Use exact x,y or near_tower holder + offset (path_index only for front/back). Retreat precedes clicks then purchases. move_accepted confirms the rally point only. 32 actions and 8 resumes total. Returns executed, remaining, resumes and handoff. If head_unconfirmed or move_unconfirmed, inspect before reordering.",
+        "description": "This execute only, at most one of each type. tower_unblock requires tower_blocked. purchase_queue buys FIFO at menu prices, keeping reserve_gold unspent. Omit gold_trigger when queuing. Use exact holder strings and menu templates or powers. Explicit build_complete and unowned stops hand back. hero_retreat moves one living non-clone once at hp/max <= hp_lte. Omit hero_low_hp. Use exact x,y or near_tower holder + offset (path_index only for front/back). With hero_retreat or reinforcements keep hero_died, hero_ready, leak_danger, life_lost, tower_blocked and tower_destroyed enabled. All leak alerts hand back. Retreat precedes reinforcements (power_2 only), then clicks, then purchases. move_accepted confirms the rally point only. 32 actions and 8 resumes total. Returns executed, remaining, resumes and handoff. If head_unconfirmed, move_unconfirmed or cast_unconfirmed, inspect before reordering.",
         "items": {
          "discriminator": {
           "mapping": {
            "hero_retreat": "#/$defs/HeroRetreat",
            "purchase_queue": "#/$defs/PurchaseQueue",
+           "reinforcements": "#/$defs/Reinforcements",
            "tower_unblock": "#/$defs/TowerUnblock"
           },
           "propertyName": "type"
@@ -428,10 +501,13 @@
           },
           {
            "$ref": "#/$defs/HeroRetreat"
+          },
+          {
+           "$ref": "#/$defs/Reinforcements"
           }
          ]
         },
-        "maxItems": 3,
+        "maxItems": 4,
         "type": "array"
        },
        {
