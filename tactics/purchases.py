@@ -212,7 +212,8 @@ class Purchases:
         item = quote.item
         tower = at_holder(state, item.holder_id)
         receipt = result["receipt"]
-        if (not tower or not quote.matches_result(tower) or _identity(tower) != _identity(result["tower"])
+        if (state.get("paused") is not True or not tower or not quote.matches_result(tower)
+                or _identity(tower) != _identity(result["tower"])
                 or state["battle"].get("tick") != receipt["tick"]
                 or state.get("simulation_ts") != receipt["tick_ts"]
                 or type(state.get("event_seq")) is not int or state["event_seq"] < receipt["event_seq"]

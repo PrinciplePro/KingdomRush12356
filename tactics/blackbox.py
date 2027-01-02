@@ -388,6 +388,17 @@ class BlackboxRecorder:
     ) -> None:
         result = result or {}
         receipt = receipt or {}
+        if trigger is not None:
+            if ok and not receipt:
+                error_code = error_code or "RECEIPT_UNAVAILABLE"
+                result = {**result, "settlement": "unknown"}
+            ok = (ok and error_code is None and result.get("settled") is not False
+                  and result.get("settlement") not in ("pending", "unknown")
+                  and not any(result.get(k) for k in ("head_unconfirmed", "move_unconfirmed", "cast_unconfirmed")))
+            if not ok and result.get("settled") is True:
+                # A native debit alone cannot prove a purchase on the fresh board.
+                result = dict(result)
+                result.pop("settled")
         if result.get("settlement") == "unknown":
             self._windows.clear()
         if ok and cmd == "cast_ability":
@@ -418,6 +429,7 @@ class BlackboxRecorder:
                 "source": "standing_order", "trigger_reason": trigger["reason"], "trigger_tick": trigger["tick"],
                 "receipt": receipt or None,
                 **pick(trigger, "other_pause_reasons"),
+                **pick(result, "head_unconfirmed", "move_unconfirmed"),
                 **pick(result, "clicks_applied", "target_holder_id", "target_tower_blocked", "target_tower_releasing",
                        "still_clickable", "early_stopped", "paused"),
             }
@@ -448,18 +460,28 @@ class BlackboxRecorder:
             }
         )
 
-    def record_execute(self, config: dict[str, Any], reason: str, state: dict[str, Any] | None) -> None:
+    def record_execute(self, config: dict[str, Any], reason: str, state: dict[str, Any] | None,
+                       *, settlement_pause: dict | None = None) -> None:
         """One stop per advance. Keep only scalar evidence and zero-based references."""
         if config not in self.execute_configs:
             self.execute_configs.append(config)
         config_index = self.execute_configs.index(config)
         if state is None:
-            self.decisions.append({"config": config_index, "stop_reason": reason, "snapshot_unavailable": True})
+            decision = {"config": config_index, "stop_reason": reason, "snapshot_unavailable": True}
+            if settlement_pause and config.get("standing_orders"):
+                decision.update(settlement_pause)
+            self.decisions.append(decision)
             return
         battle = state.get("battle") or {}
         tick = battle.get("tick")
         lap = state.get("last_auto_pause") or {}
-        auto = lap.get("reason") and lap.get("tick", tick) == tick
+        # The executor alone can attest to a stop spanning multiple ticks.
+        # Keep tick/event_seq at handoff so earlier losses cannot use later evidence.
+        settled = (settlement_pause is not None and config.get("standing_orders")
+                   and lap.get("tick") == settlement_pause["pause_tick"])
+        auto = lap.get("reason") and (lap.get("tick", tick) == tick or settled)
+        if config.get("standing_orders") and reason == "stale_pause":
+            auto = False
         decision = {
             "config": config_index,
             "pause_reason": lap["reason"] if auto else reason,
@@ -476,8 +498,12 @@ class BlackboxRecorder:
             decision["stop_reason"] = reason
         if auto and lap.get("detail"):
             decision["detail"] = lap["detail"]
-        if auto and state.get("other_pause_reasons"):
-            decision["other_pause_reasons"] = state["other_pause_reasons"]
+        others = state.get("other_pause_reasons")
+        if auto and settled:
+            decision["pause_tick"] = settlement_pause["pause_tick"]
+            others = settlement_pause["other_pause_reasons"]
+        if auto and others:
+            decision["other_pause_reasons"] = others
         threats = top_threats(state, 3)
         if threats:
             decision["threats"] = [
@@ -501,7 +527,7 @@ class BlackboxRecorder:
     def _before_loss(self, event: dict[str, Any]) -> dict[str, list[int]]:
         # A rescue ordered after the leak can have the very same paused tick.
         def prior(row: dict[str, Any]) -> bool:
-            if row.get("snapshot_unavailable"):
+            if row.get("snapshot_unavailable") and "pause_tick" not in row:
                 return False
             if row.get("event_seq") is not None and event.get("seq") is not None:
                 return row["event_seq"] < event["seq"]

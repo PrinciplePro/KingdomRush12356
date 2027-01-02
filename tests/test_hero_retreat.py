@@ -283,6 +283,8 @@ end
                 self.assertIn("forced route failure", str(caught.exception))
                 self.assertEqual(len(w.sent("move_hero")), int(command == "move_hero"))
                 self.assertEqual([g.get("initial") for g in w.guards], [True] if command == "move_hero" else [])
+                self.assertIsNone(w.session._client._sock)
+                w.session._client._sock = w  # Explicit new offline connection after failed execute.
                 self.assertTrue(w.session._client.get_state()["paused"])
 
     def test_real_pathfinding_twice_without_preflight_mutation(self):
@@ -367,6 +369,8 @@ end
                 with self.assertRaises(BridgeCommandError) as caught:
                     run_orders(w, order=dict(RETREAT, to=to))
                 self.assertIn(caught.exception.code, {"STALE_PAUSE", "INVALID_TARGET", "INVALID_TERRAIN", "UNREACHABLE_TARGET"})
+                self.assertIsNone(w.session._client._sock)
+                w.session._client._sock = w
                 self.assertEqual(w.session._client.get_state()["heroes"][0]["rally_pos"], original)
                 self.assertEqual((len(w.sent("move_hero")), len(w.guards)), (1, 1))
                 self.assertFalse(w.actions[-1]["ok"])
@@ -630,6 +634,8 @@ class GuardAndReceiptTests(unittest.TestCase):
                 with self.assertRaises(BridgeCommandError) as caught:
                     run_orders(w)
                 self.assertEqual(caught.exception.code, "STALE_PAUSE")
+                self.assertIsNone(w.session._client._sock)
+                w.session._client._sock = w  # Explicit new offline connection after failed execute.
                 self.assertTrue(w.session._client.get_state()["paused"])
                 self.assertFalse(w.actions)
 
@@ -718,6 +724,8 @@ end
             report = caught.exception.detail["standing_orders"]
             self.assertEqual((report["resumes"], len(w.sent("move_hero"))), (0, 1))
             self.assertEqual(report["executed"][0]["status"], "move_accepted")
+            self.assertIsNone(w.session._client._sock)
+            w.session._client._sock = w
             self.assertTrue(w.session._client.get_state()["paused"])
 
     def test_native_proof_expired_at_handoff(self):

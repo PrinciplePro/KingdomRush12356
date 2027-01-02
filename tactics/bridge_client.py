@@ -102,7 +102,11 @@ class KRBridgeClient:
                 del self._recv_buf[: nl_idx + 1]
                 if raw.endswith(b"\r"):
                     raw = raw[:-1]
-                return raw.decode("utf-8")
+                try:
+                    return raw.decode("utf-8")
+                except UnicodeDecodeError as exc:
+                    self.close()
+                    raise BridgeProtocolError(f"Invalid UTF-8 in bridge response at byte {exc.start}") from exc
 
             if len(self._recv_buf) > MAX_LINE_BYTES:
                 self.close()
@@ -147,15 +151,24 @@ class KRBridgeClient:
 
         line = self._read_line()
         try:
+            return self._parse_response(line, req_id)
+        except BridgeProtocolError:
+            # Never let a second, buffered line answer a later request.
+            self.close()
+            raise
+
+    @staticmethod
+    def _parse_response(line: str, req_id: int) -> dict[str, Any]:
+        try:
             resp = json.loads(line)
-        except json.JSONDecodeError as exc:
+        except (ValueError, RecursionError) as exc:
             raise BridgeProtocolError(f"Malformed JSON from bridge: {exc} (line={line[:200]!r})") from exc
 
         if not isinstance(resp, dict):
             raise BridgeProtocolError(f"Expected JSON object from bridge, got {type(resp).__name__}")
 
         resp_id = resp.get("id")
-        if resp_id is not None and resp_id != req_id:
+        if (resp_id is not None or resp.get("ok") is True) and (type(resp_id) is not int or resp_id != req_id):
             raise BridgeProtocolError(f"Mismatched response id: expected {req_id}, got {resp_id}")
 
         if resp.get("ok") is True:
@@ -165,7 +178,7 @@ class KRBridgeClient:
             return data
 
         err = resp.get("error")
-        if isinstance(err, dict):
+        if resp.get("ok") is False and isinstance(err, dict):
             raise BridgeCommandError(
                 code=str(err.get("code", "UNKNOWN_ERROR")),
                 message=str(err.get("message", "Unknown bridge error")),
@@ -179,9 +192,11 @@ class KRBridgeClient:
 
     def get_state(self, allow_wave_peek: bool = False, *, tower_details: bool = False,
                   holder_id: str | int | None = None, poll_epoch: int | None = None,
-                  cards_only: bool = False, purchase_probe: bool = False,
+                  cards_only: bool = False, order_probe: bool = False, purchase_probe: bool = False,
                   retreat_probe: bool | dict = False, reinforcement_probe: bool | dict = False) -> dict[str, Any]:
         params: dict[str, Any] = {"allow_wave_peek": bool(allow_wave_peek)}
+        if order_probe:
+            params["order_probe"] = True
         if purchase_probe:
             params["purchase_probe"] = True
         if retreat_probe:

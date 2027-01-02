@@ -75,7 +75,10 @@ class Battle:
     def request(self, cmd, params=None):
         self.calls.append((cmd, deepcopy(params)))
         if cmd == "get_state":
-            return deepcopy(self.state)
+            state = deepcopy(self.state)
+            if params.get("order_probe") and state.get("battle"):
+                state["simulation_ts"] = self.tick / 60
+            return state
         if cmd == "get_events":
             return dict(events=self.events[params["since_seq"]:], last_seq=len(self.events),
                         event_epoch=self.state["event_epoch"])
@@ -86,7 +89,7 @@ class Battle:
             data = {"paused": params["paused"], "receipt": self.receipt()}
             self.state.update(paused=True, last_auto_pause=None, other_pause_reasons=None)
             if not params["paused"]:
-                if "max_run_seconds" in params.get("pause_guard", {}):
+                if "pause_guard" in params and not params["pause_guard"].get("initial"):
                     self.resumes.append(params["pause_guard"])
                     self.after_resume(data)
                 self.advance(60)

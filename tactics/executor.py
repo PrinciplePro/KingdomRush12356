@@ -132,7 +132,6 @@ class Executor:
         self.queue = Purchases(queue) if queue else None
         self.retreat = Retreat(retreat) if retreat else None
         self.reinforcements = ReinforcementWatch(reinforcements) if reinforcements else None
-        self.guarded = bool(self.queue or self.retreat or self.reinforcements)
         self._explicit_build = build_complete
         self._funds = self._borrowed_build = False
         self.executed: list[dict] = []
@@ -143,7 +142,11 @@ class Executor:
         self._seen: set[int] = set()
         self._clicked: list[Target] = []
         self._releasing: dict[int, Target] = {}
+        self._epoch: int | None = None
         self._pause_tick: int | None = None
+        self._pause_reason: str | None = None
+        self._watch_error: dict | None = None
+        self.interrupted_pause: dict | None = None
 
     def probe(self, *, initial: bool = False) -> dict:
         probe = {"purchase_probe": True} if self.queue else {}
@@ -151,14 +154,15 @@ class Executor:
             probe["retreat_probe"] = self.retreat.spec if initial else True
         if self.reinforcements:
             probe["reinforcement_probe"] = self.reinforcements.spec if initial else True
-        return probe
+        # Pure unblock also needs the unrounded native clock.
+        return probe or {"order_probe": True}
 
     def report(self, reason: str) -> dict:
-        extra = {}
+        extra = {"standing_order_error": self._watch_error} if self._watch_error else {}
         kind = "tower_unblock"
         if self.queue:
             kind = "combined" if self.unblock else "purchase_queue"
-            extra = dict(remaining=self.queue.remaining(), reserve_gold=self.queue.order.reserve_gold)
+            extra.update(remaining=self.queue.remaining(), reserve_gold=self.queue.order.reserve_gold)
             if self.queue.unconfirmed:
                 extra["head_unconfirmed"] = True
         if self.retreat:
@@ -206,23 +210,21 @@ class Executor:
             why = self.reinforcements.bind(state)
             if why:
                 return why
-            self._epoch = state.get("event_epoch")
+        self._epoch = state["event_epoch"]
         if (type(battle.get("tick")) is not int or type(state.get("event_seq")) is not int
                 or not _number(state.get("simulation_ts"))):
             return "invalid_clock"
         guard = dict(initial=True, purchase_queue=bool(self.queue), epoch=state["event_epoch"], tick=battle["tick"],
                      event_seq=state["event_seq"], lives=battle.get("lives"), max_run_seconds=seconds,
-                     unblock=bool(self.unblock))
+                     unblock=bool(self.unblock), tick_ts=state["simulation_ts"])
         if self.retreat:
             guard["retreat"] = self.retreat.guard()
-            guard["tick_ts"] = state["simulation_ts"]
         if self.reinforcements:
             guard["reinforcements"] = self.reinforcements.guard()
-            guard["tick_ts"] = state["simulation_ts"]
         if any(t.get("blocked") and not t.get("is_holder") for t in state.get("towers") or []):
             if not self.unblock or (state.get("last_auto_pause") or {}).get("reason") != "tower_blocked":
                 return "TOWER_BLOCKED"
-            # A caller can authorize both orders on a fresh, isolated block.
+            # Only a fresh, isolated block can be taken over.
             # Do not consume the edge or advance a tick to recreate it.
             self._last = dict(tick=battle["tick"], tick_ts=state["simulation_ts"])
             self._until = state["simulation_ts"] + seconds
@@ -248,49 +250,46 @@ class Executor:
     def _check(self, state: dict, reason: str) -> str | None:
         lap, battle = state.get("last_auto_pause") or {}, state["battle"]
         primary = lap.get("reason")
+        if self._epoch is not None and state.get("event_epoch") != self._epoch:
+            return "battle_changed"
+        first = self._pause_tick is None
+        if (type(state.get("event_epoch")) is not int or not isinstance(primary, str) or primary != reason
+                or lap.get("tick") != (battle.get("tick") if first else self._pause_tick)):
+            return "stale_pause"
         block_stop = primary == "tower_blocked"
-        if self.guarded:
-            owned = {"tower_blocked"} if self.unblock else set()
-            if self.retreat:
-                owned.add("hero_low_hp")
-            if self.reinforcements:
-                if state.get("event_epoch") != self._epoch:
-                    return "battle_changed"
-                owned.add("reinforcements_ready")
-            if self._funds:
-                owned.add("gold_threshold")
-            if self._borrowed_build:
-                owned.add("build_complete")
-            witnessed = self._others
-            self._others = []
-            for source in (state, lap):
-                others = source.get("other_pause_reasons")
-                if others is not None:
-                    if not isinstance(others, list) or not all(isinstance(r, str) for r in others):
-                        return "conflicting_pause"
-                    self._others.extend(others)
-            if (self.retreat or self.reinforcements) and any(r not in self._others for r in witnessed):
-                self._others = list(dict.fromkeys([*witnessed, *self._others]))
-                return "conflicting_pause"
-            if type(state.get("event_epoch")) is not int or not isinstance(primary, str) or primary != reason:
-                return "stale_pause"
-            if any(r not in owned for r in [primary, *self._others]):
-                return "conflicting_pause" if self._others else primary
-            block_stop |= "tower_blocked" in self._others
-            now = state.get("simulation_ts")
-            if (not _number(now) or not _number(battle.get("tick_ts")) or abs(now - battle["tick_ts"]) > .0051
-                    or now < self._last["tick_ts"]
-                    or (self._pause_tick is not None and now != self._last["tick_ts"])):
-                return "invalid_clock"
-            self._now = now
-        else:
-            for source in (state, lap):
-                others = source.get("other_pause_reasons")
-                if pause_conflict(primary, others):
-                    self._others = others if isinstance(others, list) else []
+        if state.get("standing_order_error"):
+            self._watch_error = state["standing_order_error"]
+        owned = {"tower_blocked"} if self.unblock else set()
+        if self.retreat:
+            owned.add("hero_low_hp")
+        if self.reinforcements:
+            owned.add("reinforcements_ready")
+        if self._funds:
+            owned.add("gold_threshold")
+        if self._borrowed_build:
+            owned.add("build_complete")
+        witnessed = self._others
+        self._others = []
+        for source in (state, lap):
+            others = source.get("other_pause_reasons")
+            if others is not None:
+                if not isinstance(others, list) or not all(isinstance(r, str) for r in others):
                     return "conflicting_pause"
-            if reason != "tower_blocked" or primary != reason:
-                return primary or reason
+                self._others.extend(others)
+        if any(r not in self._others for r in witnessed):
+            self._others = list(dict.fromkeys([*witnessed, *self._others]))
+            return "conflicting_pause"
+        if self._watch_error:
+            return "WATCH_ERROR"
+        if any(r not in owned for r in [primary, *self._others]):
+            return "conflicting_pause" if self._others else primary
+        block_stop |= "tower_blocked" in self._others
+        now = state.get("simulation_ts")
+        if (not _number(now) or not _number(battle.get("tick_ts")) or abs(now - battle["tick_ts"]) > .0051
+                or now < self._last["tick_ts"]
+                or (self._pause_tick is not None and now != self._last["tick_ts"])):
+            return "invalid_clock"
+        self._now = now
         if state.get("paused") is not True or state.get("gui_hidden"):
             return "unsafe_pause"
         tick = battle.get("tick")
@@ -298,9 +297,6 @@ class Executor:
                 or battle["tick_ts"] + .0051 < self._last["tick_ts"]
                 or type(state.get("event_seq")) is not int):
             return "invalid_clock"
-        first = self._pause_tick is None
-        if lap.get("tick") != (tick if first else self._pause_tick):
-            return "stale_pause"
         if self.retreat:
             why = self.retreat.check(state, primary == "hero_low_hp" or "hero_low_hp" in self._others)
             if why:
@@ -333,11 +329,11 @@ class Executor:
                 return "action_limit"
             self._pending = targets
             self._pause_tick = tick
+            self._pause_reason = primary
             self._seq = state["event_seq"]
             self._lives = battle.get("lives")
-            if self.guarded:
-                # A second, targeted cold-card read must still be on this exact frame.
-                self._last = {"tick": tick, "tick_ts": self._now}
+            # A second, targeted cold-card read must still be on this exact frame.
+            self._last = {"tick": tick, "tick_ts": self._now}
         else:
             # A signal or a new blocker during a native microstep belongs to the AI.
             if state["event_seq"] != self._seq or battle.get("lives") != self._lives:
@@ -365,7 +361,7 @@ class Executor:
             ticks = 2 * sum(t.clicks for t in targets)
             if not _number(dt) or dt <= 0 or battle["tick_ts"] + .005 + ticks * dt > self._until:
                 return "simulation_budget"
-        elif (self._now if self.guarded else self._last["tick_ts"]) >= self._until:
+        elif self._now >= self._until:
             return "simulation_budget"
         return None
 
@@ -375,17 +371,14 @@ class Executor:
             self.handoff = why
             return None
         guard = {"epoch": state["event_epoch"], "tick": state["battle"]["tick"],
-                 "pause_tick": self._pause_tick, "event_seq": self._seq}
-        if self.guarded:
-            guard.update(purchase_queue=bool(self.queue), reason=reason, lives=self._lives,
-                         other_pause_reasons=self._others, unblock=bool(self.unblock),
-                         gold_stop=self._funds, build_stop=self._borrowed_build)
+                 "pause_tick": self._pause_tick, "event_seq": self._seq, "tick_ts": self._now}
+        guard.update(purchase_queue=bool(self.queue), reason=reason, lives=self._lives,
+                     other_pause_reasons=self._others, unblock=bool(self.unblock),
+                     gold_stop=self._funds, build_stop=self._borrowed_build)
         if self.reinforcements:
             guard["reinforcements"] = self.reinforcements.guard()
-            guard["tick_ts"] = self._now
         if self.retreat:
             guard["retreat"] = self.retreat.guard()
-            guard["tick_ts"] = self._now
             if self.retreat.pending:
                 guard["retreat_hit"] = self.retreat.hit
                 return "move_hero", dict(self.retreat.spec["to"], hero_id=self.retreat.order.hero_id, pause_guard=guard)
@@ -397,8 +390,7 @@ class Executor:
         if self._pending:
             target = self._pending[0]
             guard["tower_id"] = target.tower_id
-            if self.guarded:
-                guard["holder_id"] = target.holder_id
+            guard["holder_id"] = target.holder_id
             return "click_entity", {"entity_id": target.entity_id, "clicks": target.clicks, "pause_guard": guard}
         if self.queue:
             quote = self.queue.quote(state)
@@ -418,19 +410,41 @@ class Executor:
                 guard.update(head=quote.guard(), gold=self._gold_before)
                 return quote.item.cmd, dict(quote.params(), pause_guard=guard)
             self._arm_queue(guard, quote)
-        guard["max_run_seconds"] = self._until - (self._now if self.guarded else self._last["tick_ts"])
+        guard["max_run_seconds"] = self._until - self._now
         return "set_paused", {"paused": False, "pause_guard": guard}
+
+    def settlement_pause(self, state: dict) -> dict | None:
+        """Link only this call's still-open stop to its final settlement frame."""
+        lap = state.get("last_auto_pause") or {}
+        tick = (state.get("battle") or {}).get("tick")
+        if (self._pause_tick is None or self.handoff == "stale_pause" or state.get("event_epoch") != self._epoch
+                or state.get("paused") is not True or lap.get("tick") != self._pause_tick
+                or lap.get("reason") != self._pause_reason or tick != self._last["tick"]
+                or tick <= self._pause_tick):
+            return None
+        return {"pause_tick": self._pause_tick, "other_pause_reasons": self._others}
 
     def note_conflicts(self, receipt: dict | None) -> None:
         """An interrupted burst or a stale guard may have no subsequent board read."""
-        if (self.retreat or self.reinforcements) and isinstance(receipt, dict):
+        if isinstance(receipt, dict):
             reasons = receipt.get("other_pause_reasons")
             if isinstance(reasons, list) and all(isinstance(r, str) for r in reasons):
-                self._others = reasons
+                self._others = list(dict.fromkeys([*self._others, *reasons]))
 
     def accept(self, cmd: str, response: dict) -> None:
         receipt = receipt_of(response)
         self.note_conflicts(receipt)
+        # An interrupted burst can end before a board read. Retain only
+        # attributable warning evidence, never a fabricated stop snapshot.
+        pulses = response.get("pulse_ticks")
+        if ("leak_danger" in self._others and self._pause_tick is not None
+                and response.get("action") == cmd and type(pulses) is int
+                and 0 < pulses <= (2 * MAX_CLICKS if cmd == "click_entity" else 2)
+                and receipt["tick"] == self._last["tick"] + pulses and receipt["tick_ts"] > self._now
+                and type(receipt.get("event_seq")) is int and receipt["event_seq"] >= self._seq):
+            self.interrupted_pause = dict(pause_reason=self._pause_reason, pause_tick=self._pause_tick,
+                                          tick=receipt["tick"], tick_ts=receipt["tick_ts"],
+                                          event_seq=receipt["event_seq"], other_pause_reasons=self._others)
         if (response.get("settled") is False or response.get("settlement") in ("pending", "unknown")
                 or receipt["tick_ts"] < self._last["tick_ts"] or receipt["tick"] < self._last["tick"]):
             raise BridgeCommandError("UNSETTLED", "Native order has not settled")
@@ -444,6 +458,9 @@ class Executor:
                     or response.get("target_tower_id") != target.tower_id
                     or response.get("target_holder_id") != target.holder_id
                     or type(clicks) is not int or not 1 <= clicks <= target.clicks
+                    or type(pulses) is not int or not clicks <= pulses <= 2 * clicks
+                    or receipt["tick"] != self._last["tick"] + pulses
+                    or type(receipt.get("event_seq")) is not int or receipt["event_seq"] < self._seq
                     or response.get("still_clickable") is not False or not (cleared or releasing)):
                 raise BridgeCommandError("UNSETTLED", "Tower unblock was not confirmed")
             self._clicked.append(self._pending.pop(0))
@@ -452,14 +469,14 @@ class Executor:
             else:
                 self._releasing.pop(target.tower_id, None)
             self._seen.add(target.entity_id)
-            self.executed.append({**({"cmd": cmd} if self.guarded else {}),
+            self.executed.append({**({"cmd": cmd} if self.queue or self.retreat or self.reinforcements else {}),
                                   "holder_id": target.holder_id, "blocker_id": target.entity_id,
                                   "tick": receipt["tick"], "clicks": clicks,
                                   "status": "releasing" if releasing else "cleared"})
         elif cmd == "set_paused":
-            if response.get("paused") is not False or (self.guarded and (
-                    receipt["tick"] != self._last["tick"] or receipt["tick_ts"] != self._now
-                    or receipt.get("event_seq") != self._seq)):
+            if (response.get("paused") is not False or receipt["tick"] != self._last["tick"]
+                    or receipt["tick_ts"] != self._now
+                    or receipt.get("event_seq") != self._seq):
                 raise BridgeCommandError("UNSETTLED", "Resume was not confirmed")
             self.resumes += 1
             if self.reinforcements:
@@ -467,7 +484,7 @@ class Executor:
                 self.reinforcements.cast_at_stop = False
             self._clicked.clear()
             self._others = []
-            self._pause_tick = None
+            self._pause_tick = self._pause_reason = self.interrupted_pause = None
         elif cmd == "move_hero" and self.retreat:
             if (receipt["tick"] != self._last["tick"] or receipt["tick_ts"] != self._now
                     or receipt.get("event_seq") != self._seq):
@@ -479,7 +496,6 @@ class Executor:
                 raise BridgeCommandError("UNSETTLED", "Unexpected frame for reinforcement cast")
             self.reinforcements.verify_receipt(response)
         elif self.queue and self.queue.current and cmd == self.queue.current.item.cmd:
-            pulses = response.get("pulse_ticks")
             if (type(pulses) is not int or not 0 <= pulses <= (1 if cmd == "buy_tower_power" else 2)
                     or receipt["tick"] != self._last["tick"] + pulses or type(receipt.get("event_seq")) is not int
                     or receipt["event_seq"] < self._seq
