@@ -221,6 +221,35 @@ return _REAL_JSON.encode(call("move_hero",{{x={p['x']},y={p['y']}}}))
 """)
                 self.assertEqual(receipt["rally_pos"], {"x": p["x"], "y": p["y"]})
 
+    def test_each_shortlist_path_has_a_private_cache(self):
+        for gid, hero, foe in (("kr1", "elora", "brigand"), ("kr2", "alric", "desert_wolf_small"),
+                               ("kr3", "elves_archer", "gnoll_reaver")):
+            with self.subTest(gid=gid):
+                walks = native(gid, ENEMY_ON_PATH + f"""
+level_paths(2)
+local h=spawn("hero_{hero}")
+h.hero.fn_level_up(h,store)
+h.health.hp=h.health.hp_max
+h.pos=P.paths[1][1][70]
+h.nav_rally.pos=h.pos
+enemy("enemy_{foe}",2)
+local tower=spawn("tower_archer_1")
+tower.pos=P.paths[1][1][75];tower.tower.holder_id="5"
+call("get_state")
+store.tick_ts=store.tick_ts+10
+local cache,route,walks=G.waypoints_cache,G.find_waypoints,0
+G.find_waypoints=function(self,start,rally,...)
+    assert(self.waypoints_cache~=cache and next(self.waypoints_cache)==nil)
+    assert(start~=h.pos and rally~=h.nav_rally.pos)
+    walks=walks+1
+    return route(self,start,rally,...)
+end
+local candidates=call("get_state").heroes[1].move_candidates
+assert(G.waypoints_cache==cache and candidates and #candidates>0)
+return _REAL_JSON.encode(walks)
+""")
+                self.assertGreater(walks, 1)
+
     def test_cross_game_shortlist_limit_and_move_receipts(self):
         for gid, hero, foe in (("kr1", "magnus", "brigand"), ("kr2", "wizard", "desert_wolf_small"),
                                ("kr3", "veznan", "gnoll_reaver")):

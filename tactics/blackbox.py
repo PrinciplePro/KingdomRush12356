@@ -423,6 +423,11 @@ class BlackboxRecorder:
             }
             if ok and cmd == "click_entity":
                 automatic["status"] = "releasing" if result.get("target_tower_releasing") is True else "cleared"
+            if cmd == "move_hero":
+                automatic.update(pick(trigger, "pause_reason", "pause_tick"))
+                automatic.update(pick(result, "hero_id", "rally_pos", "near_tower", "offset", "path_index"))
+                if ok:
+                    automatic["status"] = "move_accepted"
         self.actions.append(
             {
                 "cmd": cmd,

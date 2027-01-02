@@ -435,8 +435,13 @@ function BridgeCore.create(config)
 		return wait
 	end
 
+	-- A borrowed low-health edge is scoped to guarded advances. A stopped
+	-- binding is evidence for the next guarded request, never a move command.
+	local Retreat = {}
+
 	function M.reset_tracker(reason)
 		end_queue_wait()
+		M.tracker.retreat = nil
 		M.tracker.queue_stop = nil
 		for k, v in pairs(LEAK_DEFAULTS) do M.auto_pause[k] = v end
 		M.tracker.battle_key = nil
@@ -498,9 +503,13 @@ function BridgeCore.create(config)
 			if done_fn and done_fn() then
 				return ticks, true
 			end
+			if Retreat.stepping and not Retreat.can_step(g, Retreat.stepping, true) then
+				return ticks, false
+			end
 			store.dt = dt
 			store.ts = (finite_num(store.ts) or 0) + dt
 			sim:do_tick()
+			if Retreat.stepping then Retreat.sample(g, true) end
 			-- A later, unrelated change must not cancel an unexplained debit or credit.
 			if purchase and store.player_gold ~= purchase.balance then purchase.invalid = true end
 			ticks = ticks + 1
@@ -3768,17 +3777,23 @@ function BridgeCore.create(config)
 	-- Polls telemetry events (lives delta fallback, wave transitions, path activation, build completion,
 	-- tower blocking/destruction, hero death/revive, next-wave readiness) and evaluates all auto-pause triggers.
 	local function poll_events_and_auto_pause(g, settling)
-		if M._microstep_depth > 0 then
+		if M._microstep_depth > 0 and not settling then
 			return
 		end
 		if not is_in_active_battle(g) then
 			end_queue_wait()
+			M.tracker.retreat = nil
 			M.tracker.life_lost_pending = nil
 			M.tracker.tower_destroyed_pending = nil
 			return
 		end
 		local store = g.store
 		local wait = M.tracker.queue_wait
+		local retreat = M.tracker.retreat
+		if retreat and (get_active_slot_idx() ~= 3 or is_notification_open(g) or is_pause_menu_open(g)
+			or is_gui_hidden(g) or (store.paused and retreat.running) or (not store.paused and not retreat.running)) then
+			M.tracker.retreat, retreat = nil, nil
+		end
 		if wait and (store.paused or get_active_slot_idx() ~= 3 or is_notification_open(g) or is_pause_menu_open(g)) then
 			end_queue_wait()
 			wait = nil
@@ -4087,6 +4102,9 @@ function BridgeCore.create(config)
 				-- Native settlement ticks can expose a leak even without a
 				-- signal. Preserve the original pause and veto further writes.
 				local conflicts = M.tracker.other_pause_reasons or {}
+				if retreat then
+					for _,r in ipairs(conflicts) do if r == reason then return false end end
+				end
 				conflicts[#conflicts + 1] = reason
 				M.tracker.other_pause_reasons = conflicts
 				return false
@@ -4107,7 +4125,17 @@ function BridgeCore.create(config)
 		hit("wave_start", cfg.wave_start and wave_just_started and { wave = wave_just_started })
 		hit("path_activated", cfg.path_activated and path_activated_hit)
 		hit("hero_died", cfg.hero_died and hero_just_died)
-		if hit("hero_low_hp", hero_low_hp_hit) then
+		if retreat and not retreat.spec.done then
+			-- Separate from the caller's manual latch. Keep the first true
+			-- crossing tick even inside a multi-click burst or a purchase.
+			if not Retreat.valid(store, retreat) then
+				if not hero_just_died then hit("retreat_invalid", {hero_id=retreat.spec.hero_id}) end
+			elseif not retreat.hit and Retreat.low(retreat) then
+				local h = retreat.hero
+				retreat.hit = {hero_id=h.id, tick=store.tick, hp=h.health.hp, hp_max=h.health.hp_max}
+				hit("hero_low_hp", retreat.hit)
+			end
+		elseif hit("hero_low_hp", hero_low_hp_hit) then
 			M.tracker.hero_low_hp_alerted[hero_low_hp_hit.hero_id] = true
 		end
 		hit("hero_ready", cfg.hero_ready and hero_ready_hit)
@@ -4176,6 +4204,7 @@ function BridgeCore.create(config)
 
 		if trigger_reason then
 			M.tracker.queue_stop = end_queue_wait()
+			if retreat then retreat.running = false end
 			store.paused = true
 			M.tracker.was_paused = true
 			M.tracker.other_pause_reasons = others
@@ -4189,6 +4218,8 @@ function BridgeCore.create(config)
 			log_msg("info", "Auto-paused: %s at tick=%s", trigger_reason, tostring(store.tick))
 		end
 	end
+
+	Retreat.sample = poll_events_and_auto_pause
 
 	-- ============================================================
 	-- Read-Only, Event & Pause Command Handlers
@@ -4473,7 +4504,7 @@ function BridgeCore.create(config)
 			screen = get_screen_name(),
 			in_battle = in_battle,
 			guarded_purchases = params.purchase_probe == true and true or nil,
-			simulation_ts = params.purchase_probe == true and g and finite_num(g.store.tick_ts) or nil,
+			simulation_ts = (params.purchase_probe == true or params.retreat_probe) and g and finite_num(g.store.tick_ts) or nil,
 			active_slot_idx = slot_idx,
 			slot_1_protected = (slot_idx == 1),
 			paused = (g and type(g.store) == "table" and g.store.paused == true) or false,
@@ -4536,6 +4567,9 @@ function BridgeCore.create(config)
 			end
 			data.towers = collect_towers(store, detail)
 			data.heroes = collect_heroes(g)
+			if params.retreat_probe and in_battle and slot_idx == 3 and data.paused then
+				Retreat.probe(g, data, params.retreat_probe)
+			end
 			data.abilities = collect_abilities(g, upgrades_info)
 			if in_battle and data.paused and not data.gui_hidden and #data.enemies > 0 then
 				collect_rain_targets(data)
@@ -4603,38 +4637,52 @@ function BridgeCore.create(config)
 	local function matches_frame(g, guard, stepping)
 		return type(guard) == "table" and guard.epoch == M.event_log.epoch
 			and g.store.paused == true and (stepping or g.store.tick == guard.tick)
+			and (not guard.retreat or stepping or (finite_num(guard.tick_ts) and finite_num(g.store.tick_ts)
+				and math.abs(guard.tick_ts - g.store.tick_ts) <= 1e-9))
 			and get_active_slot_idx() == 3 and g == get_live_game() and is_in_active_battle(g)
 			and guard.event_seq == M.event_log.next_seq - 1
 			and not is_notification_open(g) and not is_pause_menu_open(g) and not is_gui_hidden(g)
-			and (not guard.purchase_queue or (guard.lives == g.store.lives
+			and (not (guard.purchase_queue or guard.retreat) or (guard.lives == g.store.lives
 				and M.tracker.battle_key == make_battle_key(g.store)))
 	end
 
-	local function same_reasons(observed)
+	local function same_reasons(observed, allow_low)
 		local actual = M.tracker.other_pause_reasons or {}
-		if type(observed) ~= "table" or #observed ~= #actual then return false end
-		for i,reason in ipairs(actual) do
-			if observed[i] ~= reason then return false end
+		if type(observed) ~= "table" then return false end
+		if #observed ~= #actual and not (allow_low and #actual == #observed + 1
+			and actual[#actual] == "hero_low_hp") then return false end
+		for i,reason in ipairs(observed) do
+			if actual[i] ~= reason then return false end
 		end
 		return true
 	end
 
-	local function matches_pause(g, guard, stepping)
+	local function matches_pause(g, guard, stepping, moving)
 		local lap = M.tracker.last_auto_pause
 		if not matches_frame(g, guard, stepping) or not lap or lap.tick ~= guard.pause_tick then return false end
-		if guard.purchase_queue ~= true then
+		if guard.purchase_queue ~= true and not guard.retreat then
 			return lap.reason == "tower_blocked" and not M.tracker.other_pause_reasons
 		end
 		local stop = M.tracker.queue_stop
+		local r = M.tracker.retreat
+		if guard.retreat then
+			if not stepping then
+				poll_events_and_auto_pause(g, true)
+				if not matches_frame(g, guard) then return false end
+			end
+			if not Retreat.matches(g.store, guard, moving, stepping) then return false end
+			if not guard.purchase_queue then stop = r.stop end
+		end
 		if not stop or lap.reason ~= guard.reason or stop.funds ~= guard.gold_stop
 			or stop.borrowed ~= guard.build_stop or stop.unblock ~= guard.unblock then return false end
 		local function owns(reason)
 			return (reason == "gold_threshold" and stop.funds)
+				or (reason == "hero_low_hp" and guard.retreat and r.hit ~= nil)
 				or (reason == "build_complete" and stop.borrowed)
 				or (reason == "tower_blocked" and guard.unblock == true and M.auto_pause.tower_blocked)
 		end
 		if not owns(lap.reason) then return false end
-		if not same_reasons(guard.other_pause_reasons) then return false end
+		if not same_reasons(guard.other_pause_reasons, stepping and guard.retreat and r.hit) then return false end
 		local blocked = lap.reason == "tower_blocked"
 		for _,reason in ipairs(M.tracker.other_pause_reasons or {}) do
 			if not owns(reason) then return false end
@@ -4642,6 +4690,7 @@ function BridgeCore.create(config)
 		end
 		return not guard.tower_id or blocked
 	end
+	Retreat.can_step = matches_pause
 
 	-- Re-read the exact menu, entity and rank even on a resume. A holder
 	-- identifies a location, not permission to act on a replacement entity.
@@ -4717,10 +4766,11 @@ function BridgeCore.create(config)
 			if type(guard) ~= "table" or params.paused or guard.epoch ~= M.event_log.epoch or is_notification_open(g) then
 				return err_resp("STALE_PAUSE", "Battle or UI changed before advance")
 			end
-			if guard.purchase_queue == true or not guard.initial then
+			if guard.purchase_queue == true or guard.retreat or not guard.initial then
 				local remaining = finite_num(guard.max_run_seconds)
 				local initial = guard.initial == true and not M.tracker.last_auto_pause
 					and not M.tracker.other_pause_reasons and matches_frame(g, guard)
+					and (not guard.retreat or Retreat.matches(store, guard))
 				if not (initial or (not guard.initial and matches_pause(g, guard))) or not remaining or remaining <= 0
 					or remaining > M.auto_pause.max_run_seconds then
 					return err_resp("STALE_PAUSE", "Stop or remaining time changed before resume")
@@ -4736,12 +4786,17 @@ function BridgeCore.create(config)
 					M.auto_pause.build_complete = guard.build_complete
 					if wait.holder then M.tracker.constructing_holders[wait.holder] = guard.head.build_name end
 				end
+				if guard.retreat then
+					M.tracker.retreat.running = true
+					M.tracker.retreat.hit = nil
+				end
 				M.auto_pause.max_run_seconds = remaining
 				M.tracker.last_auto_pause = nil
 				M.tracker.other_pause_reasons = nil
 			end
 		else
 			end_queue_wait()
+			M.tracker.retreat = nil
 		end
 		M.tracker.queue_stop = nil
 		store.paused = params.paused
@@ -4777,10 +4832,12 @@ function BridgeCore.create(config)
 			return err_resp("STALE_PAUSE", "Battle or UI changed before configuration")
 		end
 		local guard = params.queue_guard
+		local retreat
 		if guard then
 			local lap = M.tracker.last_auto_pause or {}
 			if not matches_frame(g, guard) or guard.previous_reason ~= lap.reason or guard.previous_tick ~= lap.tick
-				or not same_reasons(guard.previous_others) or (not guard.take_block and not matches_head(g.store, guard.head)) then
+				or not same_reasons(guard.previous_others)
+				or (not guard.take_block and (guard.purchase_queue or not guard.retreat) and not matches_head(g.store, guard.head)) then
 				return err_resp("STALE_PAUSE", "Battle frame or queue head changed before configuration")
 			end
 			if guard.take_block and (lap.reason ~= "tower_blocked" or lap.tick ~= g.store.tick or params.clear_last
@@ -4788,8 +4845,13 @@ function BridgeCore.create(config)
 				or not guard.unblock or not params.tower_blocked or M.tracker.other_pause_reasons) then
 				return err_resp("STALE_PAUSE", "Initial tower block is no longer isolated")
 			end
+			if guard.retreat then
+				retreat = Retreat.bind(g, guard, params)
+				if not retreat then return err_resp("STALE_PAUSE", "Hero or retreat destination changed") end
+			end
 		end
 		end_queue_wait()
+		M.tracker.retreat = nil
 		M.tracker.queue_stop = guard and guard.take_block and {funds=false, borrowed=false, unblock=true} or nil
 		local bool_fields = {
 			"enabled",
@@ -4858,6 +4920,7 @@ function BridgeCore.create(config)
 			M.tracker.other_pause_reasons = nil
 		end
 
+		M.tracker.retreat = retreat
 		if guard and guard.take_block then
 			-- No initial unpause here. Settlement polls must charge only this
 			-- invocation's click/purchase ticks, starting at the inherited stop.
@@ -5378,10 +5441,16 @@ function BridgeCore.create(config)
 		}
 	end
 
-	local function validate_hero_move_dest(h, wx, wy)
+	local function validate_hero_move_dest(h, wx, wy, strict)
 		local P = safe_require("path_db")
 		local GR = safe_require("grid_db")
 		local nf_rally = rawget(_G, "NF_RALLY")
+		if strict and (type(h.nav_grid) ~= "table" or h.nav_grid.valid_terrains_dest == nil
+			or type(GR) ~= "table" or type(GR.cell_is_only) ~= "function"
+			or (h.nav_rally.requires_node_nearby and (not nf_rally or type(P) ~= "table"
+				or type(P.valid_node_nearby) ~= "function"))) then
+			return false, "INVALID_TERRAIN", "Cannot verify hero terrain"
+		end
 		if h.nav_rally.requires_node_nearby then
 			if type(P) == "table" and type(P.valid_node_nearby) == "function" then
 				if not P:valid_node_nearby(wx, wy, nil, nf_rally) then
@@ -5405,9 +5474,27 @@ function BridgeCore.create(config)
 
 		local wp = nil
 		if not can_teleport and type(h.nav_grid) == "table" and not h.nav_grid.ignore_waypoints then
+			if strict and (type(GR.find_waypoints) ~= "function" or not h.nav_grid.valid_terrains) then
+				return false, "UNREACHABLE_TARGET", "Cannot verify hero path"
+			end
 			if type(GR) == "table" and type(GR.find_waypoints) == "function" then
-				wp = GR:find_waypoints(h.pos, h.nav_rally.pos, make_vec(wx, wy), h.nav_grid.valid_terrains)
-				if not wp then
+				local pos, rally = h.pos, h.nav_rally.pos
+				local dest, terrain = make_vec(wx, wy), h.nav_grid.valid_terrains
+				if strict then
+					-- The native cache keys by cell but retains the exact endpoint.
+					-- Probes and guarded moves must neither read nor replace that path.
+					pos, rally = make_vec(pos.x, pos.y), make_vec(rally.x, rally.y)
+					local cache = GR.waypoints_cache
+					GR.waypoints_cache = {}
+					local ok, result = pcall(GR.find_waypoints, GR, pos, rally, dest, terrain)
+					GR.waypoints_cache = cache
+					if not ok then error(result, 0) end
+					wp = result
+				else
+					wp = GR:find_waypoints(pos, rally, dest, terrain)
+				end
+				if not wp or (strict and (type(wp) ~= "table" or type(wp[#wp]) ~= "table"
+					or wp[#wp].x ~= wx or wp[#wp].y ~= wy)) then
 					return false, "UNREACHABLE_TARGET", "Hero cannot pathfind to destination", nil
 				end
 			end
@@ -5460,7 +5547,7 @@ function BridgeCore.create(config)
 				local point = { x = x, y = y, path_index = pi, ni = ni }
 				if not covered(point) then return end
 				checks = checks + 1
-				if validate_hero_move_dest(h, x, y) then
+				if validate_hero_move_dest(h, x, y, true) then
 					out[#out+1] = point
 				end
 			end
@@ -5542,10 +5629,10 @@ function BridgeCore.create(config)
 		end
 	end
 
-	local function nearest_hero_anchor(P, store, anchor, path_index)
+	local function nearest_hero_anchor(P, store, anchor, path_index, strict)
 		if anchor.pi then return anchor end
 		local best, threats = nil, {}
-		for _, e in pairs(store.entities) do
+		for _, e in pairs(strict and {} or store.entities) do
 			if e.enemy and e.nav_path and e.nav_path.pi and not (e.health and e.health.dead) then
 				local pi = e.nav_path.pi
 				local n = compute_enemy_progress(P, e.nav_path)
@@ -5557,19 +5644,21 @@ function BridgeCore.create(config)
 				local threat = threats[pi] or math.huge
 				for i, pt in ipairs(sub[1] or {}) do
 					local d = vec_dist(pt.x, pt.y, anchor.x, anchor.y)
-					if d <= 64 and (not best or d < best.d - 1 or (math.abs(d - best.d) <= 1 and threat < best.threat)) then
+					if d <= 64 and (not best or d < best.d - (strict and 0 or 1) or (math.abs(d - best.d) <= 1 and threat < best.threat)) then
 						best = { d=d, pi=pi, ni=i, threat=threat }
+					elseif strict and best and d == best.d and pi ~= best.pi then
+						best.ambiguous = true
 					end
 				end
 			end
 		end
-		return best
+		if not (best and best.ambiguous) then return best end
 	end
 
 	-- Increasing node indices follow enemies towards the exit. Shorten the
-	-- requested step all the way to the anchor before trying another road.
-	local function offset_hero_anchor(P, store, h, anchor, offset, path_index)
-		local best = nearest_hero_anchor(P, store, anchor, path_index)
+	-- requested step only for manual movement. Retreat must take the full step.
+	local function offset_hero_anchor(P, store, h, anchor, offset, path_index, strict)
+		local best = nearest_hero_anchor(P, store, anchor, path_index, strict)
 		if not best then return nil end
 		local nodes, start, dir = P.paths[best.pi][1], best.ni, offset == "front" and -1 or 1
 		local i, dist = start, 0
@@ -5577,16 +5666,17 @@ function BridgeCore.create(config)
 			dist = dist + vec_dist(nodes[i].x, nodes[i].y, nodes[i+dir].x, nodes[i+dir].y)
 			i = i + dir
 		end
-		for j = i, start, -dir do
+		if strict and (dist < 36 or not P.is_node_valid) then return nil end
+		for j = i, strict and i or start, -dir do
 			local pt = nodes[j]
 			if not P.is_node_valid or P:is_node_valid(best.pi, j, rawget(_G, "NF_RALLY")) then
-				local ok, _, _, wp = validate_hero_move_dest(h, pt.x, pt.y)
+				local ok, _, _, wp = validate_hero_move_dest(h, pt.x, pt.y, strict)
 				if ok then return pt, wp, best.pi, j == start end
 			end
 		end
 	end
 
-	local function resolve_near_tower_move_dest(store, h, near_tower_raw, offset, path_index)
+	local function resolve_near_tower_move_dest(store, h, near_tower_raw, offset, path_index, strict)
 		local parsed = tostring(near_tower_raw or "")
 		parsed = string.gsub(parsed, "^%s+", "")
 		parsed = string.gsub(parsed, "%s+$", "")
@@ -5598,7 +5688,17 @@ function BridgeCore.create(config)
 		end
 
 		local tw = find_tower_entity(store, { holder_id = parsed })
-		if not tw then
+		if strict then
+			if not tw or tw.tower.holder_id ~= parsed or tw.tower.type == "build_animation"
+				or tw.tower.destroy or tw.tower.sell or tw.tower.upgrade_to then
+				return nil, nil, "INVALID_TARGET", "Expected an exact, stable tower holder"
+			end
+			for _,e in pairs(store.entities) do
+				if e ~= tw and e.tower and e.tower.holder_id == parsed then
+					return nil, nil, "INVALID_TARGET", "Ambiguous tower holder"
+				end
+			end
+		elseif not tw then
 			tw = find_tower_entity(store, { tower_id = parsed })
 		end
 		if not tw then
@@ -5627,7 +5727,10 @@ function BridgeCore.create(config)
 
 		-- Priority 3: Active path nodes covered by this tower/holder, sorted by distance to tower center
 		local P = safe_require("path_db")
-		if type(P) == "table" and type(P.paths) == "table" and type(tw.pos) == "table" then
+		if strict and (not P or not P.paths or not P.is_path_active) then
+			return nil, nil, "INVALID_TARGET", "Cannot verify active path"
+		end
+		if (not strict or #candidates == 0) and type(P) == "table" and type(P.paths) == "table" and type(tw.pos) == "table" then
 			local tx = finite_num(tw.pos.x) or 0
 			local ty = finite_num(tw.pos.y) or 0
 			local ro = (type(tw.tower) == "table" and type(tw.tower.range_offset) == "table") and tw.tower.range_offset or nil
@@ -5643,6 +5746,7 @@ function BridgeCore.create(config)
 				local active = true
 				if type(P.is_path_active) == "function" then
 					local ok_a, v = pcall(P.is_path_active, P, pi)
+					if strict and not ok_a then return nil, nil, "INVALID_TARGET", "Cannot verify active path" end
 					if ok_a then
 						active = (v == true)
 					end
@@ -5663,7 +5767,7 @@ function BridgeCore.create(config)
 								local d = vec_dist(px, py, tx, ty)
 								if ed <= eff_range then
 									table.insert(in_cov, { x=px, y=py, d=d, pi=pi, ni=ni, source="path_anchor" })
-								elseif d <= 260 then
+								elseif not strict and d <= 260 then
 									table.insert(near_any, { x=px, y=py, d=d, pi=pi, ni=ni, source="path_anchor" })
 								end
 							end
@@ -5672,6 +5776,9 @@ function BridgeCore.create(config)
 				end
 			end
 			table.sort(in_cov, function(a, b) return a.d < b.d end)
+			if strict and in_cov[2] and in_cov[1].d == in_cov[2].d then
+				return nil, nil, "INVALID_TARGET", "Ambiguous path anchor"
+			end
 			table.sort(near_any, function(a, b) return a.d < b.d end)
 			for _, item in ipairs(in_cov) do
 				table.insert(candidates, item)
@@ -5682,7 +5789,7 @@ function BridgeCore.create(config)
 		end
 
 		-- Fallback when path_db has no paths (e.g. minimal mock): tower pos itself
-		if #candidates == 0 and type(tw.pos) == "table" then
+		if not strict and #candidates == 0 and type(tw.pos) == "table" then
 			local tx, ty = finite_num(tw.pos.x), finite_num(tw.pos.y)
 			if tx ~= nil and ty ~= nil then
 				table.insert(candidates, { x = tx, y = ty, source = "tower_pos" })
@@ -5692,22 +5799,132 @@ function BridgeCore.create(config)
 		local last_code, last_msg = "UNREACHABLE_TARGET", "No legal walkable anchor found near " .. slot_label
 		for _, cand in ipairs(candidates) do
 			if offset and offset ~= "center" and P and P.paths and next(P.paths) then
-				local pt, waypoints, pi, centered = offset_hero_anchor(P, store, h, cand, offset, path_index)
+				local pt, waypoints, pi, centered = offset_hero_anchor(P, store, h, cand, offset, path_index, strict)
 				if pt then
-					return pt.x, pt.y, nil, nil, waypoints, slot_label, "path_offset", pi, centered and "center" or offset
+					return pt.x, pt.y, nil, nil, waypoints, slot_label, "path_offset", pi, centered and "center" or offset, tw
 				end
-			elseif not path_index then
-				local ok_v, err_c, err_m, wp = validate_hero_move_dest(h, cand.x, cand.y)
+			elseif not path_index and (not strict or offset == "center") then
+				local ok_v, err_c, err_m, wp = validate_hero_move_dest(h, cand.x, cand.y, strict)
 				if ok_v then
-					return cand.x, cand.y, nil, nil, wp, slot_label, cand.source, nil, offset and "center"
+					return cand.x, cand.y, nil, nil, wp, slot_label, cand.source, nil, offset and "center", tw
 				end
 				last_code, last_msg = err_c or last_code, err_m or last_msg
 			end
+			if strict then break end
 		end
 		if path_index then
 			return nil, nil, "INVALID_TARGET", "No legal nearby anchor on requested active path"
 		end
 		return nil, nil, last_code, last_msg
+	end
+
+	-- The probe and the final paused write use the same pure resolver. No
+	-- waypoint installation, rally edits, GUI feedback or simulation ticks here.
+	function Retreat.hero(store, id)
+		local h = store.entities[id]
+		if not h or h.id ~= id or not h.hero or is_hero_clone(h) or not h.health
+			or (store.level and store.level.locked_hero) or not h.nav_rally
+			or not h.pos or not h.nav_rally.pos
+			or not finite_num(h.pos.x) or not finite_num(h.pos.y)
+			or not finite_num(h.nav_rally.pos.x) or not finite_num(h.nav_rally.pos.y) then
+			return nil, "INVALID_TARGET"
+		end
+		local sprite = h.render and h.render.sprites and h.render.sprites[1]
+		local anim = string.lower(sprite and sprite.name or "")
+		if h.health.dead ~= false or (finite_num(h.health.hp) or 0) <= 0 or (finite_num(h.health.hp_max) or 0) <= 0
+			or anim:find("^respawn") or anim:find("^raise") or anim:find("^death") or anim:find("^dead") then
+			return nil, "HERO_DEAD"
+		end
+		return h
+	end
+
+	function Retreat.low(r)
+		local hp = r.hero.health
+		return hp.hp / hp.hp_max <= r.spec.hp_lte
+	end
+
+	function Retreat.valid(store, r)
+		local t, tw = r.spec.target, r.tower
+		return Retreat.hero(store, t.hero_id) == r.hero and r.hero.template_name == t.template_name
+			and (not t.tower_id or (tw and store.entities[t.tower_id] == tw and tw.tower and tw.pos
+				and tw.tower.holder_id == t.holder_id and finite_num(t.tower_x) and finite_num(t.tower_y)
+				and math.abs(tw.pos.x - t.tower_x) <= 1e-9 and math.abs(tw.pos.y - t.tower_y) <= 1e-9))
+	end
+
+	function Retreat.resolve(store, h, to)
+		local t = {hero_id=h.id, template_name=h.template_name}
+		if to.near_tower then
+			local x,y,code,_,wp,_,source,pi,offset,tw =
+				resolve_near_tower_move_dest(store, h, to.near_tower, to.offset, to.path_index, true)
+			if not x then return nil, code end
+			t.x, t.y, t.tower_id, t.holder_id = x, y, tw.id, tw.tower.holder_id
+			t.tower_x, t.tower_y = tw.pos.x, tw.pos.y
+			t.anchor_source, t.path_index, t.offset = source, pi, offset
+			return t, nil, wp
+		end
+		if not finite_num(to.x) or not finite_num(to.y) then return nil, "INVALID_PARAMS" end
+		local ok, code, _, wp = validate_hero_move_dest(h, to.x, to.y, true)
+		if not ok then return nil, code end
+		t.x, t.y = to.x, to.y
+		return t, nil, wp
+	end
+
+	function Retreat.probe(g, data, probe)
+		data.guarded_retreat = true
+		if type(probe) == "table" then
+			if data.gui_hidden or data.pause_menu_open or data.notification_open then return end
+			local h, code = Retreat.hero(g.store, probe.hero_id)
+			if not h then data.retreat_error = code; return end
+			data.retreat_target, data.retreat_error = Retreat.resolve(g.store, h, probe.to)
+		else
+			local r = M.tracker.retreat
+			if not r or r.running then return end
+			data.retreat_hit = r.hit
+			if r.spec.done and Retreat.hero(g.store, r.spec.hero_id) == r.hero then
+				local p = r.hero.nav_rally.pos
+				data.retreat_rally = {x=p.x, y=p.y}
+			end
+		end
+	end
+
+	function Retreat.bind(g, guard, params)
+		local spec = guard.retreat
+		if type(spec) ~= "table" or spec.type ~= "hero_retreat" or spec.max_actions ~= 1 or spec.done ~= false
+			or not finite_num(spec.hp_lte) or spec.hp_lte <= 0 or spec.hp_lte >= 1 or not finite_num(spec.hero_id)
+			or type(spec.to) ~= "table" or type(spec.target) ~= "table" or spec.hero_id ~= spec.target.hero_id
+			or params.hero_low_hp ~= 0 or not params.enabled or not params.hero_ready or not params.hero_died
+			or not params.life_lost or not params.leak_danger or not params.tower_destroyed or not params.tower_blocked then
+			return nil
+		end
+		local r = {spec=spec, hero=g.store.entities[spec.hero_id], tower=g.store.entities[spec.target.tower_id],
+			queue=guard.purchase_queue, stop={funds=false, borrowed=false, unblock=guard.unblock}}
+		if r.hero and Retreat.valid(g.store, r) and not Retreat.low(r) then return r end
+	end
+
+	local function same_binding(a, b)
+		if type(a) ~= "table" or type(b) ~= "table" then return false end
+		for k,v in pairs(a) do
+			if type(v) == "table" then
+				if not same_binding(v, b[k]) then return false end
+			elseif v ~= b[k] and not (finite_num(v) and finite_num(b[k]) and math.abs(v - b[k]) <= 1e-9) then
+				return false
+			end
+		end
+		for k in pairs(b) do if a[k] == nil then return false end end
+		return true
+	end
+
+	function Retreat.matches(store, guard, moving, stepping)
+		local r = M.tracker.retreat
+		if not r or r.running or r.queue ~= guard.purchase_queue or guard.unblock ~= r.stop.unblock
+			or not same_binding(r.spec, guard.retreat) then return false end
+		if r.spec.done then return not moving and Retreat.hero(store, r.spec.hero_id) == r.hero end
+		if not Retreat.valid(store, r) then return false end
+		if moving then return Retreat.low(r) and same_binding(r.hit, guard.retreat_hit) end
+		-- Finish only the already-issued bounded burst. The next guarded
+		-- command must handle the witnessed crossing before any other write.
+		if stepping and r.hit then return true end
+		return not r.hit and not Retreat.low(r)
 	end
 
 	local function handle_move_hero(params)
@@ -5750,6 +5967,7 @@ function BridgeCore.create(config)
 		local resolved_source = nil
 		local resolved_pi, resolved_offset
 		local offset, pi = params.offset, params.path_index
+		local guard = params.pause_guard
 		if offset ~= nil or pi ~= nil then
 			if not params.near_tower or params.x ~= nil or params.y ~= nil
 				or (offset ~= "front" and offset ~= "center" and offset ~= "back")
@@ -5758,7 +5976,24 @@ function BridgeCore.create(config)
 			end
 		end
 
-		if wx ~= nil and wy ~= nil then
+		if guard ~= nil then
+			if type(guard) ~= "table" or not guard.retreat or not matches_pause(g, guard, false, true)
+				or M.tracker.retreat.hero ~= h or params.hero_id ~= h.id then
+				return err_resp("STALE_PAUSE", "Hero or low-health stop changed before retreat")
+			end
+			local spec = guard.retreat
+			if not same_binding(spec.to, {x=wx, y=wy, near_tower=params.near_tower, offset=offset, path_index=pi}) then
+				return err_resp("INVALID_TARGET", "Retreat command differs from authorization")
+			end
+			local t, code, path = Retreat.resolve(g.store, h, spec.to)
+			if not t or not same_binding(t, spec.target) then
+				return err_resp(code or "INVALID_TARGET", "Retreat point changed or became unreachable")
+			end
+			wx, wy, wp = t.x, t.y, path
+			resolved_near_tower = t.holder_id and ("T" .. t.holder_id)
+			resolved_source, resolved_pi, resolved_offset = t.anchor_source, t.path_index, t.offset
+			M.tracker.retreat.spec.done = true
+		elseif wx ~= nil and wy ~= nil then
 			local ok_v, err_c, err_m, v_wp = validate_hero_move_dest(h, wx, wy)
 			if not ok_v then
 				return err_resp(err_c, err_m)
@@ -6089,7 +6324,7 @@ function BridgeCore.create(config)
 		local target_holder_id = info.target_holder_id
 		local guard = params.pause_guard
 		if guard ~= nil and (not matches_pause(g, guard) or info.kind ~= "tower_unblock"
-			or (guard.purchase_queue and (guard.unblock ~= true or guard.holder_id ~= target_holder_id))
+			or ((guard.purchase_queue or guard.retreat) and (guard.unblock ~= true or guard.holder_id ~= target_holder_id))
 			or guard.tower_id ~= target_tower_id) then
 			return err_resp("STALE_PAUSE", "Tower or stop changed before click")
 		end
@@ -6625,7 +6860,7 @@ function BridgeCore.create(config)
 		restart_level = handle_restart_level,
 	}
 
-	function M.dispatch_request(req)
+	function M.dispatch_request(req, client)
 		if type(req) ~= "table" or type(req.cmd) ~= "string" then
 			return {
 				ok = false,
@@ -6646,14 +6881,32 @@ function BridgeCore.create(config)
 		local g = write and get_live_game()
 		local store = g and g.store
 		local gold_before = store and finite_num(store.player_gold)
+		local guard = type(req.params) == "table" and req.params.pause_guard
+		local protected = type(guard) == "table" and guard.retreat ~= nil
+		local r = M.tracker.retreat
+		if protected and (not r or r.owner ~= client) then
+			local stale = err_resp("STALE_PAUSE", "Retreat scope expired")
+			stale.id = req.id
+			return stale
+		end
+		-- Only guarded traffic uses the stopped evidence. The session drains
+		-- its event cursor on handoff, never between automatic commands.
+		if r and not r.running and r.owner == client and req.cmd == "get_events" then
+			M.tracker.retreat = nil
+		end
+		Retreat.stepping = protected and guard
 		local ok, resp = pcall(handler, req.params)
+		Retreat.stepping = false
+		if ok and resp.ok and req.cmd == "configure_auto_pause" and M.tracker.retreat then
+			M.tracker.retreat.owner = client
+		end
 		local payment = purchase
 		purchase = nil
 		if not ok then
 			resp = err_resp("INTERNAL_ERROR", tostring(resp))
 		end
-		local guard = type(req.params) == "table" and req.params.pause_guard
-		if resp.ok and store and type(guard) == "table" and guard.purchase_queue and req.cmd ~= "set_paused" then
+		if resp.ok and store and type(guard) == "table" and (guard.purchase_queue or guard.retreat)
+			and req.cmd ~= "set_paused" then
 			local checked, failure = pcall(poll_events_and_auto_pause, g, true)
 			if not checked then resp = err_resp("INTERNAL_ERROR", tostring(failure)) end
 		end
@@ -6666,6 +6919,16 @@ function BridgeCore.create(config)
 				wave = finite_num(store.wave_group_number),
 				gold_before = gold_before, gold_after = finite_num(store.player_gold),
 			}
+			if type(guard) == "table" and guard.retreat and req.cmd ~= "set_paused" then
+				-- A veto can interrupt a click burst before a new board read.
+				receipt.other_pause_reasons = M.tracker.other_pause_reasons
+				receipt.retreat_hit = M.tracker.retreat and M.tracker.retreat.hit
+				if req.cmd == "move_hero" and resp.ok then
+					local h = store.entities[resp.data.hero_id]
+					receipt.hero_id = h.id
+					receipt.rally_pos = {x=h.nav_rally.pos.x, y=h.nav_rally.pos.y}
+				end
+			end
 			if resp.ok then
 				if payment then
 					local data = resp.data
@@ -6690,11 +6953,12 @@ function BridgeCore.create(config)
 				resp.error.detail.receipt = receipt
 			end
 		end
+		if protected and not resp.ok then M.tracker.retreat = nil end
 		resp.id = req.id
 		return resp
 	end
 
-	function M.process_line(line)
+	function M.process_line(line, client)
 		if #line > MAX_LINE_BYTES then
 			return json.encode({
 				ok = false,
@@ -6708,7 +6972,7 @@ function BridgeCore.create(config)
 				error = { code = "MALFORMED_JSON", message = tostring(req) },
 			}) .. "\n"
 		end
-		local resp = M.dispatch_request(req)
+		local resp = M.dispatch_request(req, client)
 		local ok_enc, encoded = pcall(json.encode, resp)
 		if not ok_enc then
 			encoded = json.encode({
@@ -6722,6 +6986,10 @@ function BridgeCore.create(config)
 
 	local function close_client(idx)
 		local c = M.clients[idx]
+		if c and M.tracker.retreat and M.tracker.retreat.owner == c then
+			end_queue_wait()
+			M.tracker.retreat = nil
+		end
 		if c and c.sock then
 			pcall(c.sock.close, c.sock)
 		end
@@ -6797,7 +7065,7 @@ function BridgeCore.create(config)
 							line = string.sub(line, 1, -2)
 						end
 						if #line > 0 then
-							c.out_buf = c.out_buf .. M.process_line(line)
+							c.out_buf = c.out_buf .. M.process_line(line, c)
 							processed = processed + 1
 						end
 					end

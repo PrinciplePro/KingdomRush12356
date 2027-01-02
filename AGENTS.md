@@ -2,7 +2,7 @@
 
 Read [HANDOFF.md](HANDOFF.md) for the current working tree and verification status. Use [CONTEXT_MAP.md](CONTEXT_MAP.md) to find the owning code, native evidence and regression tests.
 
-**方案 B-轻 is closed through P2.** The user accepted and froze P1 `tower_unblock` and P2 `purchase_queue`, including their combined behavior. Start with the [accepted baseline](HANDOFF.md#standing-orders), [implementation map](CONTEXT_MAP.md#standing-orders) and [P2 contract and acceptance record](P2_PURCHASE_QUEUE.md). Keep P3 on hold. Leave the external gameplay sandbox, prompts, SOPs and reports unchanged.
+**方案 B-轻 is closed through P3a.** Preserve P1 `tower_unblock`, P2 `purchase_queue`, P3a `hero_retreat` and their combined behavior. Start with the [accepted baseline](HANDOFF.md#standing-orders), [implementation map](CONTEXT_MAP.md#standing-orders) and [P2 contract](P2_PURCHASE_QUEUE.md). P3b is pending plan approval. Leave P3c, the external gameplay sandbox, prompts, SOPs and reports unchanged.
 
 ## 1. Scope and interfaces
 
@@ -12,6 +12,7 @@ Read [HANDOFF.md](HANDOFF.md) for the current working tree and verification stat
 - Expose exactly four gameplay tools. `observe` summarizes the live board compactly. `inspect` provides targeted read-only detail. `act` submits allowlisted native orders and stops on the first error. `execute` advances to a stop and returns a fresh digest. Never expose `run_lua`, arbitrary Lua, shell commands, raw memory access or gold/HP edits.
 - Only explicit, strictly validated `execute(standing_orders=...)` entries can authorize automatic actions. Keep all authority local to that call. Return a report, expire the orders on every exit and never infer a strategy. Omitted, null and empty orders must preserve the legacy calls, payloads and blackbox format.
 - Check the primary and all simultaneous pause reasons before acting. An unowned reason or emergency vetoes **all** automatic actions and resume. Recheck after each write. Keep one simulation deadline, one watchdog, at most 32 actions and `MAX_RESUMES=8` per call. A fresh `take_block` starts at the current native clock. Charge every settlement tick against that call.
+- P3a permits a single retreat to the exact bound point. Check for low HP during settlement too. If all stops are authorized, handle retreat before unblock before purchase. Never automatically advance a recovered hero. Keep `power_1` and `power_3` permanently manual.
 - P1 permits one bounded click burst per clickable blocker. With both orders, finish authorized clicks before rechecking the purchase head. A witnessed `releasing` transition can confirm a click while the tower remains blocked. Never buy on that tower until cleared or pulse extra ticks to wait for animations.
 - P2 permits up to 16 explicit FIFO items. Recheck the native menu, target, price cap and reserve before each purchase. Borrow only the needed construction stop. Hand an explicit `build_complete` back to the caller. Never skip or substitute an item.
 - Require a native receipt and fresh board for every queued purchase. Reconcile the exact debit and only verified concurrent income. Keep strict `UNSETTLED` and missing-receipt handling. If `head_unconfirmed=true`, inspect the actual tower and balance before considering a new order. Never replay `remaining` automatically.
@@ -33,7 +34,7 @@ Read [HANDOFF.md](HANDOFF.md) for the current working tree and verification stat
 ## 4. Engineering and verification
 
 - **Plan first.** Before writing code in any phase, present a plan of at most five lines and wait for user approval.
-- A handoff records scope and history. Approval comes from the user. If the user explicitly approves a previously presented plan, follow that plan. The completed P2 approvals cover only the reviewed tool snapshot and the recorded KR1 Slot 3 runs. Future snapshot replacement and live gameplay each require separate authorization.
+- A handoff records scope and history. Approval comes from the user. If the user explicitly approves a previously presented plan, follow that plan. The completed P2 and P3a approvals cover only the reviewed tool snapshots and the recorded KR1 Slot 3 runs. Future snapshot replacement and live gameplay each require separate authorization.
 - Verify Lua symbols, table keys, file paths and behavior against local binaries or runtime evidence. Keep each change small and single-purpose. Inspect `git status --short` first and preserve unrelated working-tree changes.
 - Validate the game screen, outcome, UI gates, IDs, gold, cooldowns and terrain for each native command. Preserve explicit restart handling and structured errors such as `NOT_IN_BATTLE`, `SLOT_1_PROTECTED`, `SLOT_3_REQUIRED`, `NO_ACTIVE_SLOT`, `INSUFFICIENT_GOLD` and `INVALID_TARGET`.
 - Never swallow errors with a bare `except:` or ignored `pcall` result. Retry reads only. A missing write receipt leaves settlement unknown.
