@@ -1,12 +1,12 @@
 # HANDOFF.md — Kingdom Rush tactical companion
 
-**Phases 1–3 accepted offline · KR1 and KR3 Slot 3 smoke tests pending** · [Safety and contribution rules](AGENTS.md) · [Source and test index](CONTEXT_MAP.md#where-to-look)
+**Phases 1–3 accepted after [offline tests](#offline-baseline) and [KR1 and KR3 Slot 3 smoke tests](#live-acceptance)** · [Safety and contribution rules](AGENTS.md) · [Source and test index](CONTEXT_MAP.md#where-to-look)
 
 ## Start here
 
 1. Run `git status --short` first in `D:\My Coding\KingdomRush12356`. Preserve the working tree. For engineering work, freeze the working snapshots before editing and follow the [approval gate](#verification) for any replacement.
-2. **Next live checks require separate authorization.** Use a new window and isolated test data for each of KR1 and KR3. Follow [launch and reload](#launch-and-reload), check [save baselines](#save-baselines) and verify the title, numeric Slot 3 and board before any write. The live evidence below predates the three offline phases.
-3. Leave Steam files, saves, the external gameplay sandbox, prompts, SOPs and reports untouched. Prompt and SOP updates await both smoke tests and a separate request in another window.
+2. **Future live checks require separate authorization.** Run one title at a time with isolated repository-local test data. Follow [launch and reload](#launch-and-reload), check [save baselines](#save-baselines) and verify the title, numeric Slot 3 and board before any write.
+3. Leave Steam files, saves, the external gameplay sandbox, prompts, SOPs and reports untouched. Prompt and SOP edits require a separate request.
 4. Phase 4 and KR5/KR6 are deferred. **P3c remains on hold pending separate approval.**
 
 ## Offline baseline
@@ -20,6 +20,21 @@ The accepted code baseline is `4ca51a70c3a1d3cbb4e87116a3300068df04ffe1`. All th
 | 3 | `4ca51a7` | **418/418** | [KR3 hero spells](CONTEXT_MAP.md#kr3-hero-spells) remain manual. All 16 heroes were checked at ranks 0 and 3. Native vetoes map to `INVALID_TERRAIN`, `NO_VALID_ENEMY` or `INVALID_TARGET`. Air checks preserve unknowns. The first-cast display corrects the two-second placeholder. |
 
 The 2027-01-01 [standing orders](#standing-orders) milestones remain frozen. `438e172` contains P0 and P1. `1f5ae20` contains [P2](P2_PURCHASE_QUEUE.md), both live-test fixes, regressions and the approved tool snapshot. `664b783` contains [P3a](#p3a-acceptance) and the waypoint cache fix. `48164f0` contains [P3b](#p3b-acceptance). Preserve their [combined behavior](CONTEXT_MAP.md#standing-orders).
+
+## Live acceptance
+
+On 2027-01-02 the user accepted phases 1–3 after both Slot 3 runs at `aa02689` (code unchanged since `4ca51a7`). Each game ran separately through its Steam wrapper. The checks verified the launch chain, live Lua capabilities, repository module paths and four-tool schema in fresh MCP stdio sessions. Before any write, `observe(since_event_seq=0)` confirmed the title, level and numeric Slot 3 without acknowledging events. Both [Slot 1 hashes](#save-baselines) matched the backups before, during and after testing. All 19 snapshots stayed unchanged.
+
+Both runs used campaign difficulty 3 and ended paused in progress. Each local, Git-ignored directory contains `report.md`, `audit.json`, `launch.json`, `identity.json`, `stdio_tools.json`, per-call traces and `post_close.json`. See the [trace index](CONTEXT_MAP.md#live-traces) for individual checks.
+
+| Game and evidence directory | Observed results |
+| --- | --- |
+| KR1 L12 · Elora · `runs/live_smoke_kr1_20270101_234611/` | All 16 ordinary advances preserved the legacy format. All four order types ran individually and in three pairings. The audit matched 87 actions and 55 decisions. All 32 resumes respected the remaining budget. Calls 006 and 017 ended one frame past the nominal duration. All 16 leak stops under orders vetoed further actions and resumes. Wave 9/15, tick 18016, 19/20 lives, 226 gold. |
+| KR3 L03 · Arivan · `runs/live_smoke_kr3_20270102_000053/` | Rank 0 `power_3` showed 80 s before first use and `can_hit_air=true`. MCP rejected automatic use. Invalid terrain consumed nothing. One manual cast entered cooldown on the same tick, held at 80 s while paused and fell to 78.79 then 75.63 s with `store.ts`. Three purchases and a combined retreat and reinforcement passed. The audit matched 13 actions and 6 decisions. Wave 1/10, tick 3417, 20/20 lives, 120 gold. |
+
+**Both titles.** Concurrent calls on the same session failed fast with `SESSION_BUSY`. Another connection could read without acknowledging events. Writes, pause control, configuration and acknowledgements returned `ORDER_BUSY`. MCP cancellation and abrupt connection loss during advancement each paused the game without a fabricated `last_auto_pause`. Repeated probes and successful reauthorization showed no residual private watches or late writes. The separate [focused tests](#verification) passed 65/65 for phases 1–2 and 15/15 for phase 3.
+
+**Limits.** No KR2 run, complete level, restart, wrong-slot write attempt, injected watch failure or lost in-flight receipt. The normal sandbox MCP client was outside the test. KR3 covered Arivan's air annotation and part of one cooldown. Other heroes, `NO_VALID_ENEMY`, Rag's terrain priority and actual anti-air damage retain offline evidence only for this revision.
 
 ## Standing orders
 
@@ -58,7 +73,7 @@ Both live runs used **KR1 L12 campaign, difficulty 3, numeric Slot 3**, isolated
 | Fix B, takeover clock | A fresh `take_block` anchors to the current `tick_ts`. Offline, a 4-second prior segment followed by a 3-second budget consumed 180 ticks. In retest 082→083, 751 prior ticks preceded a fresh 180-tick budget. Two releases, an upgrade and a skill used 13 ticks. The remaining 167 ticks ran to the deadline. |
 | Final retest | 92 tool calls, 38 with queues, 35 confirmed purchases (7 builds, 20 upgrades, 8 powers), 6 unblock bursts, 32 resumes, 108 matching blackbox actions. Zero failures or `UNSETTLED`. Last observed paused at tick 21047, wave 9/15, 20/20 lives, 82 gold, no outcome. |
 
-**Evidence limits.** No complete campaign result or desktop MCP stdio transport test. Both runs used the repository MCP server's `call_tool` against the live Lua bridge. KR2/3, paid foundations, simultaneous income during a power purchase, exact simultaneous block and gold triggers, missing receipts and slot rejection have offline coverage only for P2. Unexplained income still stops the queue.
+**Original P2 limits.** Both runs used the repository MCP server's `call_tool` against the live Lua bridge. They did not cover a complete campaign, stdio, KR2/3, paid foundations, simultaneous income during a power purchase, exact simultaneous block and gold triggers, missing receipts or slot rejection. See [later live checks](#live-acceptance) for stdio and KR3 purchases. Unexplained income still stops the queue.
 
 The [P2 record](P2_PURCHASE_QUEUE.md) indexes the local logs, receipts and CSV files. Its final results supersede the earlier reports' provisional approval status.
 
@@ -74,7 +89,7 @@ An unowned reason vetoes all follow-ups. Otherwise a witnessed retreat takes pri
 | Cache fix | Reproduced on three native LuaJIT VMs. Isolate each shortlist check, retreat probe and guarded move from the original cache. Restore its exact reference before returning or propagating a pathfinder error. |
 | KR1 L12 Slot 3 targeted retest | Five alternating probes at tick 3354. After low-HP handoff at 4806, manual movement reached (748,299) by sample 5121. At 5212 a new order witnessed 191/270 HP, accepted T6 back (703,111) and resumed once. First sample there was 5340. Paused at 5781 with 20/20 lives and 270/270 HP. All 16 action records matched, Slot 1 unchanged. |
 
-Both sessions used the repository MCP server with a live KR1 bridge, difficulty 3 and isolated data directories. Low HP during settlement, KR2/KR3 and failure injection have offline coverage only. Local evidence under ignored `runs/` includes `p3a_kr1_l12_live_20270101_1909/report.md`, `p3a_waypoints_0011bd09/verification.md` and `p3a_kr1_l12_retest_20270101_1956/report.md`.
+Both sessions used the repository MCP server with a live KR1 bridge, difficulty 3 and isolated data directories. They did not cover low HP during settlement, KR2/KR3 or failure injection. The [later KR3 run](#live-acceptance) confirmed retreat with reinforcements. Local evidence under ignored `runs/` includes `p3a_kr1_l12_live_20270101_1909/report.md`, `p3a_waypoints_0011bd09/verification.md` and `p3a_kr1_l12_retest_20270101_1956/report.md`.
 
 ### P3b acceptance
 
@@ -89,7 +104,7 @@ A `cast_confirmed` report proves the native cast and same-frame cooldown. Check 
 | Combined protection | Call 070 handled 2 casts, 4 unblock bursts, 2 purchases, 1 retreat and 7 resumes in one 45 s window. All 18 leak stops under reinforcement authority, 11 involving flyers, handed back with no further automatic writes. Call 068 stopped two ticks after a cast. |
 | Timing and final state | All 43 resumes preserved the deadline. Calls 022 and 049 ended one 60 Hz tick beyond the integer duration, consistent with native frame rounding. Paused on `leak_danger` at wave 9/15, tick 25610, 20/20 lives, 353 gold and 370/370 hero HP. No leaks or hero deaths. Slot 1 hash unchanged. |
 
-The smoke used the repository MCP server's `list_tools` and `call_tool` with live Lua and isolated data. The external client still listed P3a, so its refreshed stdio path remains unverified. Exact simultaneous collisions, triggers during settlement, disconnects, lost receipts and KR2/KR3 have offline coverage only. Local evidence under ignored `runs/` includes `p3b_offline_3a3c1075/` (pre-approval verification, native traces, hashes and `full_approved.log`) and `p3b_kr1_l12_live_20270101_2048/` (`report.md`, `audit.json`, per-call traces and `post_close.json`).
+The original P3b smoke used the repository MCP server's `list_tools` and `call_tool` with live Lua and isolated data. The external client still listed P3a. That run did not exercise simultaneous collisions, triggers during settlement, disconnects, lost receipts or KR2/KR3. See [later live checks](#live-acceptance) for fresh stdio sessions, a simultaneous leak alarm, disconnects and KR3. Local evidence under ignored `runs/` includes `p3b_offline_3a3c1075/` (pre-approval verification, native traces, hashes and `full_approved.log`) and `p3b_kr1_l12_live_20270101_2048/` (`report.md`, `audit.json`, per-call traces and `post_close.json`).
 
 ## Earlier geometry and combat work
 
@@ -167,11 +182,11 @@ At `4ca51a7` both full offline runs passed **418/418** with zero skips. Independ
 - **Earlier geometry validation.** Complete centerlines matched native nodes in 13 stages. The separate P2-A check covered L01–L10 in each title. Of 2,563 center-covered tower/option and route combinations, 316 showed a bypass. All 398 holders across 124 paths matched the independent check. These counts measure geometry only. Local, ignored reports are `runs/geometry_01a2c9d9/verification.md` and `runs/p2a_01a2c9d9/verification.md`.
 - **Geometry snapshots.** Geometry P0–P1 changed nine files (`idle`, `busy` and `tool_text` for each game). Geometry P2-A changed only the `inspect` description in `mcp_tools.json`.
 - **Live read-only sample.** On 2026-12-31 a Slot 3 KR1 L03 bridge returned 318 and 264 center nodes with `start_node` 9 and 8. A paused same-epoch poll retained paths. Filtered T2 and T7 reads each returned three build cards with per-path coverage in local analysis. Neither sample triggered a parallel-track warning.
-- **Still unverified live.** Positive parallel-track warnings, path omission during a moving poll, KR2/3 behavior on this revision and a complete gameplay write/restart cycle remain outside this read-only sample. Run [smoke_phase3.py](scripts/smoke_phase3.py) only in a prepared disposable KR3 Slot 3 battle. It places orders and restarts the level. Keep its default temporary output away from real gameplay notes. `smoke_phase1b.py` also writes and restarts. The older `smoke_phase1a.py` opts into wave peek and changes pause state.
+- **Geometry sample limits.** Positive parallel-track warnings, path omission during a moving poll, KR2/3 geometry and a complete gameplay write/restart cycle remain outside this read-only sample. Run [smoke_phase3.py](scripts/smoke_phase3.py) only in a prepared disposable KR3 Slot 3 battle. It places orders and restarts the level. Keep its default temporary output away from real gameplay notes. `smoke_phase1b.py` also writes and restarts. The older `smoke_phase1a.py` opts into wave peek and changes pause state.
 
 ## Save baselines
 
-Historical Slot 1 checksums below are preserved for reference. This documentation review did not read or write save files. Local ignored backups are `backups\pre_phase1b_20261226_172538` (KR3) and `backups\pre_kr1_kr2_20261226_201332` (KR1 and KR2).
+The [accepted live checks](#live-acceptance) reconfirmed the KR1 and KR3 Slot 1 checksums below. KR2 retains its historical baseline. Local ignored backups are `backups\pre_phase1b_20261226_172538` (KR3) and `backups\pre_kr1_kr2_20261226_201332` (KR1 and KR2).
 
 | Game | Protected save | Historical SHA-256 |
 | --- | --- | --- |

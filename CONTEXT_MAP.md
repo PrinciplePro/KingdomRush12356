@@ -2,7 +2,7 @@
 
 Start with [AGENTS.md](AGENTS.md) for safety and [HANDOFF.md](HANDOFF.md) for deployment and recent validation. This page maps the current code to the native symbols behind it. Archive line numbers and prototype IDs in the reference below belong to the inspected desktop 6.4.46 builds. Recheck them after game updates.
 
-[Phases 1–3 passed offline](HANDOFF.md#offline-baseline) at `4ca51a7` with **418/418** tests and 19 unchanged snapshots. KR1 and KR3 Slot 3 smoke tests await separate authorization in new windows. Phase 4 and KR5/KR6 are deferred. P3c remains on hold.
+[Phases 1–3 passed offline](HANDOFF.md#offline-baseline) at `4ca51a7` with **418/418** tests and 19 unchanged snapshots. The user accepted the [KR1 and KR3 Slot 3 runs](HANDOFF.md#live-acceptance) at `aa02689`. See [live traces](#live-traces) for individual checks. Phase 4 and KR5/KR6 are deferred. P3c remains on hold.
 
 ## Where to look
 
@@ -35,6 +35,15 @@ The MCP client starts [server.py](mcp_bridge/server.py) over stdio. [TacticalSes
 | [kr1](adapters/kr1/kr_ai_bridge.lua) | `246420` | Kingdom Rush | Rain, reinforcements | `kingdom_rush` |
 | [kr2](adapters/kr2/kr_ai_bridge.lua) | `458710` | Kingdom Rush Frontiers | Rain, reinforcements | `kingdom_rush_frontiers` |
 | [kr3](adapters/kr3/kr_ai_bridge.lua) | `816340` | Kingdom Rush Origins | Thunder, reinforcements, hero spell | `kingdom_rush_origins` |
+
+## Live traces
+
+Use the two local directories in [live acceptance](HANDOFF.md#live-acceptance). Call numbers refer to `NNN.trace.json` within each run. Start with `report.md` for the linked observations and `audit.json` for reconciliation against the blackbox.
+
+- **KR1 [pause evidence](#run-evidence).** Calls 000 and 001 omitted orders and passed an empty list respectively. Neither added `pause_tick`. In 005, `pause_tick=4039` preceded the handoff at `tick=4041`. The new `other_pause_reasons=["build_complete"]` stopped the next purchase and resume. In 015, an early warning at 220 nodes aligned `leak_danger` with `reinforcements_ready`. No automatic action or resume followed. Call 017 restored 30/10.
+- **KR1 [standing orders](#standing-orders).** Calls 017 and 018 confirmed a reinforcement and a retreat. Calls 006, 008 and 020 paired purchases with retreat, unblock and reinforcements respectively. At the isolated `tower_blocked` stop in 072, call 073 returned without advancing on a 0.10 s budget. Call 074 used `take_block` with a fresh 0.58 s budget, confirmed both releases without an initial unpause and charged 10 settlement ticks before one resume.
+- **[Connection ownership](#cancellation-and-connection-ownership).** See KR1 `007.checks.json` and `013.checks.json` and KR3 `008.checks.json` for concurrency and cancellation. Each `socket_drop/record.json` captured an abrupt disconnect separately. KR1 paused at tick 18004 and KR3 at 2018. KR1 075 and KR3 009 exercised fresh authorization.
+- **KR3 [hero spell](#kr3-hero-spells).** Compare `000.out.json` and `005.out.json` with `005.gate.json` for the views before the first cast. Calls 006, 007 and 010 cover MCP rejection, `INVALID_TERRAIN` and manual casting respectively. Compare `native_reference.json` and `cooldown_audit.json` for controller and elapsed-time evidence.
 
 ## Cancellation and connection ownership
 
@@ -154,7 +163,7 @@ Phase 3 (`4ca51a7`) keeps `power_3` permanently manual through `act` with `cast_
 - Rag checks `P:valid_node_nearby(x, y, nil, NF_RALLY)` and `GR:cell_is_only(x, y, TERRAIN_LAND)` first (scripts L5763–5774). A failed point check yields `INVALID_TERRAIN`. A valid point with no eligible ground enemy on land yields `NO_VALID_ENEMY`. The enemy's own terrain belongs to the enemy check.
 - Wilbur's native predicate accepts the point (scripts L7911). An unrecognized veto yields `INVALID_TARGET`. A validator exception stops the cast with `INTERNAL_ERROR`.
 
-**Cooldown.** `ultimate_cooldown` in `bridge_core.lua` serves both the hero and ability views. Before first cast, use a positive initialized controller cooldown only when the button still shows the two-second placeholder, has no start timestamp and is outside cooldown. During cooldown use the native button and `store.ts` (`all-desktop/game_gui.lua` L1859, L2089–2103).
+**Cooldown.** `ultimate_cooldown` in `bridge_core.lua` serves both the hero and ability views. Before first cast, use a positive initialized controller cooldown only when the button still shows the two-second placeholder, has no start timestamp and is outside cooldown. During cooldown use the native button and `store.ts` (`all-desktop/game_gui.lua` L1859, L2089–2103). Check `inspect(target="loadout")` for `cd_total`. Compact `observe` shows only the remaining time as `cd_rem` in [advisor.py](tactics/advisor.py).
 
 **Air targets.** [Air.ability](adapters/love2d_common/air.lua) calls `controller_air` for the following cases. Check the update script and child attack evidence. Missing or mixed evidence stays `nil` and is excluded from `ready_air_abilities`.
 
