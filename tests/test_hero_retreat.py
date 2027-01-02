@@ -757,10 +757,13 @@ after=function(cmd,p)
         assert(not stale.ok and stale.error.code=="STALE_PAUSE")
         bridge.clients={{sock=closed,in_buf="",out_buf=""}}
         poll()
-        assert(bridge.tracker.retreat and bridge.tracker.queue_wait)
+        assert(bridge.tracker.retreat and bridge.tracker.queue_wait and not store.paused)
         bridge.clients={owner}
         poll()
         assert(not bridge.tracker.retreat and not bridge.tracker.queue_wait)
+        assert(store.paused and bridge.tracker.was_paused and not bridge.tracker.last_auto_pause)
+        -- Only an explicit command from a new connection may advance again.
+        assert(bridge.dispatch_request({cmd="set_paused",params={paused=false}},{}).ok)
     end
 end
 advance=function() store.player_gold=200;h.health.hp=25 end

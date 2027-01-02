@@ -19,11 +19,14 @@ local function disconnect(explicit)
     local wait=assert(t.queue_wait)
     bridge.clients={{sock=closed,in_buf="",out_buf=""}}
     poll()
-    assert(t.queue_wait==wait)
+    assert(t.queue_wait==wait and not store.paused)
     bridge.clients={owner}
     poll()
     assert(not t.queue_wait and not t.queue_stop and not t.retreat and not t.reinforcements)
     assert(bridge.auto_pause.gold_threshold==0 and bridge.auto_pause.build_complete==explicit)
+    assert(store.paused and t.was_paused and not t.last_auto_pause)
+    -- Explicitly release from a new connection to check the remaining native stops.
+    assert(bridge.dispatch_request({cmd="set_paused",params={paused=false}},{}).ok)
 end
 """
 

@@ -12,14 +12,18 @@ from __future__ import annotations
 
 import argparse
 import json
+from functools import partial, wraps
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
+import anyio
 from mcp import types
 from mcp.server.mcpserver import Image, MCPServer
 
 from mcp_bridge.session import TacticalSession
-from tactics.bridge_client import BridgeCommandError, BridgeError, DEFAULT_HOST, DEFAULT_PORT
+from tactics.bridge_client import (
+    DEFAULT_HOST, DEFAULT_PORT, BridgeCommandError, BridgeError, CallCancellation, current_call,
+)
 from tactics.executor import StandingOrders
 
 
@@ -40,6 +44,36 @@ def _err_result(code: str, message: str, detail: Any = None) -> types.CallToolRe
         content=[types.TextContent(type="text", text=json.dumps({"ok": False, "error": err}, ensure_ascii=False))],
         is_error=True,
     )
+
+
+def _cancellable(tool: Callable[..., types.CallToolResult]) -> Callable:
+    """Keep the public signature. AnyIO copies this request's context into the worker."""
+    @wraps(tool)
+    async def invoke(*args: Any, **kwargs: Any) -> types.CallToolResult:
+        cancelled = anyio.get_cancelled_exc_class()
+
+        def scope_cancelled() -> bool:
+            # Check from the worker even if the dispatcher has cancelled the
+            # scope but this async task has not yet had a turn to signal it.
+            try:
+                anyio.from_thread.check_cancelled()
+            except cancelled:
+                return True
+            return False
+
+        cancel = CallCancellation(scope_cancelled)
+        token = current_call.set(cancel)
+        try:
+            # The SDK normally shields synchronous tools until they finish.
+            # Let this task receive cancellation while the worker owns cleanup.
+            return await anyio.to_thread.run_sync(partial(tool, *args, **kwargs), abandon_on_cancel=True)
+        except cancelled:
+            cancel.cancel()
+            raise
+        finally:
+            current_call.reset(token)
+
+    return invoke
 
 
 def create_server(
@@ -81,6 +115,7 @@ def create_server(
             "Set include_map=True to also return a native 2D tactical overlay image (<=1024px) saved per game_id."
         ),
     )
+    @_cancellable
     def observe(
         include_map: bool = False,
         since_event_seq: int | None = None,
@@ -109,6 +144,7 @@ def create_server(
             "'blackbox' (current run attribution & leak tower snapshots), or 'waves' (requires allow_wave_peek=True)."
         ),
     )
+    @_cancellable
     def inspect(
         target: str = "topology",
         holder_id: str | None = None,
@@ -140,6 +176,7 @@ def create_server(
             "Optional adjustments: short factual notes to attach to stage notes on restart."
         ),
     )
+    @_cancellable
     def act(
         orders: list[dict[str, Any]],
         adjustments: list[str] | None = None,
@@ -173,6 +210,7 @@ def create_server(
             "cutscene end, or popup occurs. Returns the fresh observe digest, incremental events, stop_reason, and attribution."
         ),
     )
+    @_cancellable
     def execute(
         max_seconds: float = 8.0,
         pause_on: list[str] | None = None,

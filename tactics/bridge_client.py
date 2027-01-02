@@ -3,7 +3,13 @@
 from __future__ import annotations
 
 import json
+import logging
+import select
 import socket
+import threading
+import time
+from collections.abc import Callable
+from contextvars import ContextVar
 from typing import Any
 
 DEFAULT_HOST = "127.0.0.1"
@@ -46,6 +52,56 @@ class BridgeCommandError(BridgeError):
         super().__init__(f"[{code}] {message}")
 
 
+class CallCancelled(BridgeCommandError):
+    """A request that crossed the send boundary may already have taken effect."""
+
+    def __init__(self, issued: bool = False):
+        self.issued = issued
+        super().__init__("CANCELLED", "Tool call cancelled")
+
+
+class CallCancellation:
+    """One MCP call. Only the worker owns the client, its buffer and close()."""
+
+    def __init__(self, scope_cancelled: Callable[[], bool] | None = None) -> None:
+        self.event = threading.Event()
+        self._scope_cancelled = scope_cancelled
+        self._lock = threading.Lock()
+        self._inflight: socket.socket | None = None
+
+    def check(self, *, issued: bool = False) -> None:
+        if self.event.is_set() or (self._scope_cancelled and self._scope_cancelled()):
+            self.event.set()
+            raise CallCancelled(issued)
+
+    def begin(self, sock: socket.socket) -> None:
+        # Serialize committing this request to send with cancellation. Never
+        # hold the lock across sendall/recv, which may need to be interrupted.
+        with self._lock:
+            self.check()
+            self._inflight = sock
+
+    def detach(self, sock: socket.socket) -> None:
+        with self._lock:
+            if self._inflight is sock:
+                self._inflight = None
+
+    def cancel(self) -> None:
+        with self._lock:
+            self.event.set()
+            sock = self._inflight
+            if isinstance(sock, socket.socket):
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError as exc:
+                    # A peer may already have closed the connection. The event
+                    # still vetoes subsequent requests and the worker closes it.
+                    logging.getLogger(__name__).debug("Cancel shutdown: %s", exc)
+
+
+current_call: ContextVar[CallCancellation | None] = ContextVar("kr_call", default=None)
+
+
 class KRBridgeClient:
     """Synchronous line-delimited JSON (NDJSON) client for 127.0.0.1:18770."""
 
@@ -78,6 +134,8 @@ class KRBridgeClient:
 
     def close(self) -> None:
         if self._sock is not None:
+            if cancel := current_call.get():
+                cancel.detach(self._sock)
             try:
                 self._sock.close()
             finally:
@@ -113,6 +171,19 @@ class KRBridgeClient:
                 raise BridgeProtocolError("Incoming NDJSON line exceeded max buffer size")
 
             try:
+                cancel = current_call.get()
+                if cancel and isinstance(self._sock, socket.socket):
+                    # On Windows shutdown can signal EOF to the peer without
+                    # waking a timed recv on this end. Bound the wait even
+                    # when the peer never replies or closes its half.
+                    deadline = time.monotonic() + self.timeout
+                    while True:
+                        cancel.check(issued=True)
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise TimeoutError()
+                        if select.select([self._sock], [], [], min(remaining, 0.025))[0]:
+                            break
                 chunk = self._sock.recv(8192)
             except TimeoutError as exc:
                 # A late reply would otherwise answer the next request.
@@ -132,9 +203,13 @@ class KRBridgeClient:
 
     def request(self, cmd: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         """Send one NDJSON command and return its `data` payload, raising on error."""
+        cancel = current_call.get()
+        if cancel:
+            cancel.check()
         if self._sock is None:
             self.connect()
-        assert self._sock is not None
+        sock = self._sock
+        assert sock is not None
 
         req_id = self._next_id
         self._next_id += 1
@@ -143,8 +218,18 @@ class KRBridgeClient:
             payload["params"] = params
 
         wire = (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
+        if cancel:
+            cancel.begin(sock)
         try:
-            self._sock.sendall(wire)
+            return self._exchange(sock, wire, cmd, req_id)
+        finally:
+            if cancel:
+                cancel.detach(sock)
+                cancel.check(issued=True)
+
+    def _exchange(self, sock: socket.socket, wire: bytes, cmd: str, req_id: int) -> dict[str, Any]:
+        try:
+            sock.sendall(wire)
         except OSError as exc:
             self.close()
             raise BridgeConnectionError(f"Socket send failed for cmd={cmd!r}: {exc}") from exc

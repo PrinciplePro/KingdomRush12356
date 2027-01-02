@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from copy import deepcopy
 from functools import wraps
 from pathlib import Path
+from time import sleep as _system_sleep
 from typing import Any, Callable
 
 from tactics.advisor import build_loadout_report, summarize_state
@@ -15,9 +17,11 @@ from tactics.bridge_client import (
     BridgeConnectionError,
     BridgeError,
     BridgeProtocolError,
+    CallCancelled,
     DEFAULT_HOST,
     DEFAULT_PORT,
     KRBridgeClient,
+    current_call,
 )
 from tactics.executor import Executor, StandingOrders, TowerUnblock, validate_orders
 from tactics.notes import (
@@ -91,6 +95,40 @@ GAME_DIR_NAMES: dict[str, str] = {
 }
 
 
+def _exclusive(tool: Callable[..., Any]) -> Callable[..., Any]:
+    """One call owns the socket, event cursor and recorder through final cleanup."""
+    @wraps(tool)
+    def wrapper(self: TacticalSession, *args: Any, **kwargs: Any) -> Any:
+        cancel = current_call.get()
+        if cancel:
+            cancel.check()
+        if not self._busy.acquire(blocking=False):
+            raise BridgeCommandError("SESSION_BUSY", "Another tool call owns this tactical session")
+        try:
+            return tool(self, *args, **kwargs)
+        finally:
+            try:
+                if cancel and cancel.event.is_set():
+                    self._client.close()
+                    self._save_unsettled_run()
+            finally:
+                self._busy.release()
+
+    return wrapper
+
+
+def _wait(seconds: float) -> None:
+    cancel = current_call.get()
+    if cancel:
+        cancel.check()
+    # An injected simulation clock advances its own monotonic time through
+    # sleep(). Only replace a real wall-clock sleep with an interruptible wait.
+    if cancel is None or time.sleep is not _system_sleep:
+        time.sleep(seconds)
+    elif cancel.event.wait(seconds):
+        raise CallCancelled()
+
+
 def _keep_run_on_error(tool: Callable[..., Any]) -> Callable[..., Any]:
     """Record an execute() cut short, and save the run once the game stops answering."""
 
@@ -130,6 +168,7 @@ class TacticalSession:
         self.port = port
         self.timeout = timeout
         self.poll_interval = poll_interval
+        self._busy = threading.Lock()
         self._client = KRBridgeClient(host=host, port=port, timeout=timeout)
 
         self._base_data_dir: Path | None = Path(data_dir) if data_dir is not None else None
@@ -172,21 +211,42 @@ class TacticalSession:
         self.runs_dir, self.notes_dir, self.overlay_path = self._resolve_game_dirs(self._active_game_id)
 
     def close(self) -> None:
-        try:
-            self._save_unsettled_run()
-        finally:
-            self._client.close()
+        with self._busy:
+            try:
+                self._save_unsettled_run()
+            finally:
+                self._client.close()
 
     def _call_bridge(self, fn_name: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
         """Retry reads only. A lost reply can mean a purchase already went through."""
+        cancel = current_call.get()
         fn = getattr(self._client, fn_name)
+        if cancel:
+            cancel.check()
         try:
-            return fn(*args, **kwargs)
+            result = fn(*args, **kwargs)
         except BridgeConnectionError:
             self._client.close()
+            if cancel:
+                cancel.check(issued=True)
             if not self._retry_reads or fn_name not in {"get_state", "get_events", "ping"}:
                 raise
-            return fn(*args, **kwargs)
+            result = fn(*args, **kwargs)
+        if cancel:
+            cancel.check(issued=True)
+        return result
+
+    def _control_write(self, fn_name: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        """Account for interrupted execute controls outside the order loop."""
+        try:
+            return self._call_bridge(fn_name, *args, **kwargs)
+        except CallCancelled as exc:
+            if exc.issued and self._recorder is not None:
+                cmd = args[0] if fn_name == "request" else fn_name
+                params = {"paused": args[0]} if cmd == "set_paused" else {}
+                self._recorder.record_action(cmd, params, ok=False, error_code="RECEIPT_UNAVAILABLE",
+                                             result={"settlement": "unknown"})
+            raise
 
     @staticmethod
     def _require_slot3(state: dict[str, Any]) -> None:
@@ -371,12 +431,15 @@ class TacticalSession:
                 self._recorder.record_execute(*execution, state, settlement_pause=settlement_pause)
                 self._running_config = None
             if not replay and new_events:
-                self._last_event_seq = new_events[-1]["seq"]
+                delivered = new_events[-1]["seq"]
                 if state.get("event_epoch") is not None:
                     self._call_bridge(
-                        "get_events", since_seq=self._last_event_seq, limit=0,
-                        event_epoch=state["event_epoch"], ack_seq=self._last_event_seq,
+                        "get_events", since_seq=delivered, limit=0,
+                        event_epoch=state["event_epoch"], ack_seq=delivered,
                     )
+                # A foreign ACK can be denied while another connection owns
+                # the stop. Keep the events deliverable on the next call.
+                self._last_event_seq = delivered
             if battle.get("game_outcome") is not None and not self._outcome_finalized:
                 attribution = self._finalize_run()
 
@@ -449,6 +512,7 @@ class TacticalSession:
     # ------------------------------------------------------------------
     # Tool 1: observe
     # ------------------------------------------------------------------
+    @_exclusive
     @_keep_run_on_error
     def observe(
         self,
@@ -470,6 +534,7 @@ class TacticalSession:
     # ------------------------------------------------------------------
     # Tool 2: inspect
     # ------------------------------------------------------------------
+    @_exclusive
     @_keep_run_on_error
     def inspect(
         self,
@@ -622,7 +687,7 @@ class TacticalSession:
         start_wall = time.monotonic()
         deadline = start_wall + timeout_sec
         while time.monotonic() < deadline:
-            time.sleep(0.15)
+            _wait(0.15)
             st = self._call_bridge("get_state", allow_wave_peek=False)
             battle = st.get("battle") or {}
             if not st.get("in_battle") or battle.get("game_outcome") is not None:
@@ -653,17 +718,27 @@ class TacticalSession:
             "tick_ts": after.get("tick_ts"), "wave": after.get("wave_group_number"),
         }
 
+    def _unknown_action(self, cmd: str, params: dict, gold_before: int | None) -> None:
+        if self._recorder is not None:
+            self._recorder.record_action(
+                cmd, params, ok=False, error_code="RECEIPT_UNAVAILABLE",
+                receipt={"gold_before": gold_before}, result={"settlement": "unknown"},
+            )
+            if self._outcome_finalized and cmd == "restart_level":
+                self._recorder.save()  # Update the same attempt, as for a confirmed restart.
+
     def _wait_after_dismiss_notification(self, *, timeout_sec: float = 1.5) -> dict[str, Any]:
         deadline = time.monotonic() + timeout_sec
         last_state: dict[str, Any] = {}
         while time.monotonic() < deadline:
-            time.sleep(0.05)
+            _wait(0.05)
             st = self._call_bridge("get_state", allow_wave_peek=False)
             last_state = st
             if not st.get("notification_open"):
                 return st
         return last_state
 
+    @_exclusive
     @_keep_run_on_error
     def act(
         self,
@@ -719,12 +794,9 @@ class TacticalSession:
                 self._require_slot3(st_pre)
             try:
                 resp = self._call_bridge("request", cmd, params if params else None)
-            except (BridgeConnectionError, BridgeProtocolError):
-                if self._recorder is not None:
-                    self._recorder.record_action(
-                        cmd, params, ok=False, error_code="RECEIPT_UNAVAILABLE",
-                        receipt={"gold_before": gold_before}, result={"settlement": "unknown"},
-                    )
+            except (BridgeConnectionError, BridgeProtocolError, CallCancelled) as exc:
+                if not isinstance(exc, CallCancelled) or exc.issued:
+                    self._unknown_action(cmd, params, gold_before)
                 raise
             except BridgeCommandError as exc:
                 detail = dict(exc.detail) if isinstance(exc.detail, dict) else exc.detail
@@ -746,7 +818,11 @@ class TacticalSession:
 
             receipt = resp.pop("receipt", None)
             if not receipt and cmd != "restart_level":
-                receipt = self._legacy_receipt(gold_before)
+                try:
+                    receipt = self._legacy_receipt(gold_before)
+                except CallCancelled:
+                    self._unknown_action(cmd, params, gold_before)
+                    raise
             if self._recorder is not None:
                 self._recorder.record_action(cmd, params, ok=True, receipt=receipt, result=resp)
             if receipt:
@@ -861,14 +937,14 @@ class TacticalSession:
             clear_last=True,
         )
         if guard_epoch is None:
-            configured = self._call_bridge("configure_auto_pause", **options)
+            configured = self._control_write("configure_auto_pause", **options)
         else:
             # The epoch is a one-shot precondition, never a persistent pause switch.
             params = {key: value for key, value in options.items() if value is not None}
             if queue_guard:
                 params["queue_guard"] = queue_guard
                 params["clear_last"] = not queue_guard.get("take_block")
-            configured = self._call_bridge("request", "configure_auto_pause", {**params, "guard_epoch": guard_epoch})
+            configured = self._control_write("request", "configure_auto_pause", {**params, "guard_epoch": guard_epoch})
             if configured.get("guarded_pause") is not True:
                 raise BridgeCommandError("GUARD_UNAVAILABLE", "Reload the Lua bridge before using standing orders")
         effective = configured.get("auto_pause_config") or {}
@@ -907,7 +983,7 @@ class TacticalSession:
         if reinforcement_probe:
             probe["reinforcement_probe"] = True
         while time.monotonic() < deadline:
-            time.sleep(self.poll_interval)
+            _wait(self.poll_interval)
             st = self._call_bridge("get_state", allow_wave_peek=False, poll_epoch=poll_epoch, **probe)
             reason = self._stop_reason(st)
             if reason is not None:
@@ -920,7 +996,7 @@ class TacticalSession:
                 self._recorder.record_poll(st)
             if started_gui_hidden and not st.get("gui_hidden"):
                 self._require_slot3(st)
-                self._call_bridge("set_paused", True)
+                self._control_write("set_paused", True)
                 return self._call_bridge("get_state", allow_wave_peek=False), "cutscene_ended"
             if st.get("paused") is True:
                 lap = st.get("last_auto_pause")
@@ -931,7 +1007,7 @@ class TacticalSession:
         if probe and (st.get("paused") or self._stop_reason(st)):
             return st, "watchdog_timeout"
         if st.get("in_battle") and self._extract_battle_key(st) == self._battle_key:
-            self._call_bridge("set_paused", True)
+            self._control_write("set_paused", True)
             st = self._call_bridge("get_state", allow_wave_peek=False)
         return st, "watchdog_timeout"
 
@@ -945,7 +1021,7 @@ class TacticalSession:
         cast = cmd == "cast_ability"
         # A failed response can follow a real debit, rally or cast. Only a
         # native pre-write rejection or the complete confirmation path resolves it.
-        confirmed = rejected = False
+        confirmed = rejected = unsent = False
         error = "RECEIPT_UNAVAILABLE"
         try:
             if cmd == "set_paused":
@@ -969,6 +1045,11 @@ class TacticalSession:
                     executor.confirm_purchase(fresh, response)
             confirmed = True
             return fresh
+        except CallCancelled as exc:
+            # Cancellation of the confirmation read still leaves the preceding
+            # write unresolved, even if the read never reached the socket.
+            unsent = response is None and not exc.issued
+            raise
         except BridgeCommandError as exc:
             error = exc.code
             if response is None and isinstance(exc.detail, dict):
@@ -982,7 +1063,7 @@ class TacticalSession:
             raise
         finally:
             response = response or {}
-            if not confirmed and not rejected:
+            if not confirmed and not rejected and not unsent:
                 response = {**response, "settlement": "unknown"}
                 if purchase:
                     executor.queue.unconfirmed = True
@@ -993,7 +1074,7 @@ class TacticalSession:
                 elif cast:
                     executor.reinforcements.unconfirmed = True
                     response["cast_unconfirmed"] = True
-            if self._recorder is not None:
+            if not unsent and self._recorder is not None:
                 receipt = response.get("receipt")
                 recorded = {k: v for k, v in params.items() if k != "pause_guard"}
                 trigger = state["last_auto_pause"]
@@ -1063,6 +1144,7 @@ class TacticalSession:
                 # Preserve the caller's event cursor until the actual handoff.
                 state = fresh or self._call_bridge("get_state", allow_wave_peek=False, **probe)
 
+    @_exclusive
     def execute(
         self,
         *,
@@ -1200,7 +1282,7 @@ class TacticalSession:
                 if time.monotonic() >= start_wall + watchdog_sec:
                     raise BridgeCommandError("WATCHDOG_TIMEOUT", "Watchdog expired before initial advance")
                 try:
-                    started = self._call_bridge("set_paused", False, pause_guard=initial_guard)
+                    started = self._control_write("set_paused", False, pause_guard=initial_guard)
                 except BridgeCommandError as exc:
                     if isinstance(exc.detail, dict):
                         executor.note_conflicts(exc.detail)
@@ -1211,7 +1293,7 @@ class TacticalSession:
                     raise
                 executor.start(started, max_sec)
         else:
-            self._call_bridge("set_paused", False)
+            self._control_write("set_paused", False)
             start_wall = time.monotonic()
 
         st, stop_reason = self._advance_to_stop(start_wall + watchdog_sec, st_pre, executor)

@@ -439,21 +439,33 @@ function BridgeCore.create(config)
 	-- Private watches only collect evidence. Python still owns every command.
 	local Retreat, Orders = {}, {}
 
-	function Orders.clear()
+	function Orders.clear_watches()
 		end_queue_wait()
 		M.tracker.queue_stop, M.tracker.watch_failure = nil, nil
 		M.tracker.retreat, M.tracker.reinforcements = nil, nil
 	end
 
+	function Orders.clear()
+		Orders.scope = nil
+		Orders.clear_watches()
+	end
+
 	function Orders.owned_by(client)
-		-- Direct dispatch in offline VMs deliberately has a nil owner.
-		local t = M.tracker
-		local watch = t.retreat or t.reinforcements or t.queue_wait or t.queue_stop or t.watch_failure
-		return watch and watch.owner == client
+		-- The record itself distinguishes a direct nil client from no scope.
+		return Orders.scope and Orders.scope.owner == client
 	end
 
 	function Orders.clear_owned(client)
-		if Orders.owned_by(client) then Orders.clear() end
+		if not Orders.owned_by(client) then return end
+		if Orders.scope.phase == "running" then
+			-- A failure can precede EOF (e.g. encoding an unpause reply).
+			-- Keep the running owner until EOF or a native stop. A foreign
+			-- reconfiguration here would defeat disconnect protection.
+			Orders.clear_watches()
+			Orders.scope.failed = true
+		else
+			Orders.clear()
+		end
 	end
 
 	function M.reset_tracker(reason)
@@ -500,6 +512,24 @@ function BridgeCore.create(config)
 			tostring(store.level_difficulty),
 			tostring(store.restart_count or store.restarted or 0)
 		)
+	end
+
+	function Orders.same_battle(scope, g)
+		return is_in_active_battle(g) and scope.game == g and scope.store == g.store
+			and scope.epoch == M.event_log.epoch and scope.key == make_battle_key(g.store)
+	end
+
+	function Orders.disconnect(client)
+		if not Orders.owned_by(client) then return end
+		local scope = Orders.scope
+		Orders.clear()
+		if scope.phase ~= "running" then return end
+		local allowed, _, _, g = M.assert_write_allowed()
+		if allowed and Orders.same_battle(scope, g) and not is_notification_open(g)
+			and g.store.paused == false and get_active_slot_idx() == 3 then
+			-- No synthetic stop reason, and never replace an existing alert.
+			g.store.paused, M.tracker.was_paused = true, true
+		end
 	end
 
 	-- Exists only from guard_purchase to the return of that synchronous handler.
@@ -3801,12 +3831,12 @@ function BridgeCore.create(config)
 	-- A client can see a popup, outcome or manual pause before the next update.
 	-- Disarm the same private switches on that read as on a normal frame poll.
 	function Orders.prune(g)
-		local watch = M.tracker.retreat or M.tracker.reinforcements
-		local wait = M.tracker.queue_wait
-		if not (watch or wait) then return end
-		if not is_in_active_battle(g) or get_active_slot_idx() ~= 3 or is_notification_open(g)
-			or is_pause_menu_open(g) or is_gui_hidden(g) or (wait and g.store.paused)
-			or (watch and ((g.store.paused and watch.running) or (not g.store.paused and not watch.running))) then
+		local scope = Orders.scope
+		if not scope then return end
+		if not Orders.same_battle(scope, g) or get_active_slot_idx() ~= 3 or is_notification_open(g)
+			or is_pause_menu_open(g) or is_gui_hidden(g)
+			or (scope.phase == "running" and g.store.paused)
+			or (scope.guarded and scope.phase ~= "running" and not g.store.paused) then
 			Orders.clear()
 		end
 	end
@@ -4235,7 +4265,7 @@ function BridgeCore.create(config)
 		if watch_error then
 			-- Retire authority, but still commit the native alarms collected
 			-- above and service sockets on this same update.
-			Orders.clear()
+			Orders.clear_watches()
 			local detail = {code="WATCH_ERROR", message=watch_error}
 			M.tracker.watch_failure = {owner=watch.owner, detail=detail}
 			hit("standing_order_error", detail)
@@ -4245,6 +4275,11 @@ function BridgeCore.create(config)
 			M.tracker.queue_stop = end_queue_wait()
 			if retreat then retreat.running = false end
 			if reinforcements then reinforcements.running = false end
+			if Orders.scope and Orders.scope.guarded and not Orders.scope.failed then
+				Orders.scope.phase = "stopped"
+			else
+				Orders.scope = nil
+			end
 			store.paused = true
 			M.tracker.was_paused = true
 			M.tracker.other_pause_reasons = others
@@ -4870,12 +4905,14 @@ function BridgeCore.create(config)
 			M.auto_pause.max_run_seconds = remaining
 			M.tracker.last_auto_pause = nil
 			M.tracker.other_pause_reasons = nil
-		else
+		elseif params.paused or not Orders.owned_by(client) or Orders.scope.phase ~= "configured" then
+			-- A manual unpause without an execute configuration owns no run.
 			Orders.clear()
 		end
 		M.tracker.queue_stop = nil
 		store.paused = params.paused
 		if not params.paused then
+			if Orders.scope then Orders.scope.phase = "running" end
 			M.tracker.run_start_tick_ts = finite_num(store.tick_ts) or 0
 			M.tracker.was_paused = false
 		else
@@ -4908,6 +4945,11 @@ function BridgeCore.create(config)
 		end
 		local guard = params.queue_guard
 		local retreat, reinforcements
+		if guard ~= nil and (type(guard) ~= "table" or guard.initial ~= true or guard.epoch ~= params.guard_epoch
+			or type(guard.unblock) ~= "boolean" or type(guard.purchase_queue) ~= "boolean"
+			or not (guard.unblock or guard.purchase_queue or guard.retreat or guard.reinforcements)) then
+			return err_resp("INVALID_PARAMS", "Expected a nonempty standing order configuration")
+		end
 		if guard then
 			local lap = M.tracker.last_auto_pause or {}
 			if not matches_frame(g, guard) or guard.previous_reason ~= lap.reason or guard.previous_tick ~= lap.tick
@@ -4930,8 +4972,6 @@ function BridgeCore.create(config)
 			end
 		end
 		Orders.clear()
-		M.tracker.queue_stop = guard and guard.take_block
-			and {owner=client, funds=false, borrowed=false, unblock=true} or nil
 		local bool_fields = {
 			"enabled",
 			"wave_start",
@@ -5003,7 +5043,16 @@ function BridgeCore.create(config)
 		if reinforcements then reinforcements.owner = client end
 		M.tracker.retreat = retreat
 		M.tracker.reinforcements = reinforcements
+		-- Bind at successful configuration, even for pure unblock (no watch)
+		-- and inherited blocks (no initial unpause). Legacy execute needs
+		-- only disconnect protection and keeps its existing wire format.
+		if guard or (params.enabled and params.clear_last and params.max_run_seconds) then
+			Orders.scope = {owner=client, game=g, store=g.store, epoch=M.event_log.epoch, key=make_battle_key(g.store),
+				guarded=guard ~= nil, phase=guard and guard.take_block and "stopped" or "configured",
+				unblock=guard and guard.unblock, queue=guard and guard.purchase_queue}
+		end
 		if guard and guard.take_block then
+			M.tracker.queue_stop = {owner=client, funds=false, borrowed=false, unblock=true}
 			-- No initial unpause here. Settlement polls must charge only this
 			-- invocation's click/purchase ticks, starting at the inherited stop.
 			M.tracker.run_start_tick_ts = g.store.tick_ts
@@ -6972,6 +7021,56 @@ function BridgeCore.create(config)
 		restart_level = handle_restart_level,
 	}
 
+	-- Serialize the entire guarded call, not just the segments that happen
+	-- to have a private watch. Checking here precedes every native handler,
+	-- including configuration and event ACKs which have no write receipt.
+	function Orders.authorize(cmd, params, client, write, guard)
+		local scope = Orders.scope
+		if guard then
+			local t = M.tracker
+			local initial = guard.initial == true
+			if not scope or not scope.guarded or scope.failed or scope.owner ~= client
+				or not Orders.same_battle(scope, get_live_game())
+				or scope.phase ~= (initial and "configured" or "stopped")
+				or (initial and cmd ~= "set_paused")
+				or scope.unblock ~= guard.unblock or scope.queue ~= guard.purchase_queue
+				or (t.retreat ~= nil) ~= (guard.retreat ~= nil)
+				or (t.reinforcements ~= nil) ~= (guard.reinforcements ~= nil)
+				or (t.retreat and t.retreat.owner ~= client) or (t.reinforcements and t.reinforcements.owner ~= client)
+				or t.watch_failure then
+				return err_resp("STALE_PAUSE", "Standing order scope expired or changed", {write_rejected=true})
+			end
+		elseif scope and scope.guarded then
+			local ack = cmd == "get_events" and type(params) == "table" and params.ack_seq ~= nil
+			if scope.owner ~= client and (write or cmd == "configure_auto_pause" or ack) then
+				return err_resp("ORDER_BUSY", "Another connection owns the active orders", {write_rejected=true})
+			end
+			-- The TCP owner may still request a protective pause at its watchdog.
+			-- Direct calls also exercise manual validation on the stopped frame.
+			if client and write and not (cmd == "set_paused" and type(params) == "table" and params.paused == true) then
+				return err_resp("STALE_PAUSE", "Missing standing order guard", {write_rejected=true})
+			end
+		end
+	end
+
+	function Orders.handoff(client, params, page)
+		local scope = Orders.scope
+		if not Orders.owned_by(client) or (scope.phase ~= "stopped" and scope.phase ~= "draining") then return end
+		-- The session reads events only on handoff. Retire the watches at
+		-- the first page but keep other clients out until the final ACK.
+		Orders.clear_watches()
+		scope.phase = "draining"
+		local ack = type(params) == "table" and finite_num(params.ack_seq)
+		local since = type(params) == "table" and finite_num(params.since_seq) or 0
+		-- A signal between the last page and its ACK belongs to a later
+		-- read. Do not require the owner to acknowledge unseen events.
+		if not ack then scope.last_read = page.last_seq end
+		if (ack and ack >= (scope.last_read or page.last_seq))
+			or (not ack and #page.events == 0 and since >= page.last_seq) then
+			Orders.scope = nil
+		end
+	end
+
 	function M.dispatch_request(req, client)
 		if type(req) ~= "table" or type(req.cmd) ~= "string" then
 			Orders.clear_owned(client)
@@ -6992,25 +7091,18 @@ function BridgeCore.create(config)
 		end
 		local write = req.cmd ~= "ping" and req.cmd ~= "get_state" and req.cmd ~= "get_events"
 			and req.cmd ~= "configure_auto_pause"
+		local guard = write and type(req.params) == "table" and req.params.pause_guard
+		local protected = type(guard) == "table"
+		local denied = Orders.authorize(req.cmd, req.params, client, write, protected and guard)
+		if denied then
+			Orders.clear_owned(client)
+			denied.id = req.id
+			return denied
+		end
 		local g = write and get_live_game()
 		local store = g and g.store
 		local gold_before = store and finite_num(store.player_gold)
-		local guard = type(req.params) == "table" and req.params.pause_guard
-		local r, w = M.tracker.retreat, M.tracker.reinforcements
-		local protected = type(guard) == "table"
-		if protected and
-			((r ~= nil) ~= (guard.retreat ~= nil) or (w ~= nil) ~= (guard.reinforcements ~= nil)
-			or (r and r.owner ~= client) or (w and w.owner ~= client)) then
-			local stale = err_resp("STALE_PAUSE", "Standing order scope expired or changed", {write_rejected=true})
-			Orders.clear_owned(client)
-			stale.id = req.id
-			return stale
-		end
-		-- Only guarded traffic uses the stopped evidence. The session drains
-		-- its event cursor on handoff, never between automatic commands.
-		if req.cmd == "get_events" and not M.tracker.queue_wait and not (r and r.running) and not (w and w.running) then
-			Orders.clear_owned(client)
-		end
+		local w = M.tracker.reinforcements
 		Orders.stepping = protected and guard
 		local ok, resp = pcall(handler, req.params, client)
 		Orders.stepping = false
@@ -7076,12 +7168,19 @@ function BridgeCore.create(config)
 				resp.error.detail.receipt = receipt
 			end
 		end
-		if not resp.ok and Orders.owned_by(client) then
+		if resp.ok and req.cmd == "get_events" then
+			Orders.handoff(client, req.params, resp.data)
+		elseif not resp.ok and Orders.owned_by(client) then
 			if M.tracker.watch_failure then
 				resp.error.detail = resp.error.detail or {}
 				resp.error.detail.standing_order_error = M.tracker.watch_failure.detail
 			end
-			Orders.clear()
+			-- A direct, socket-free unblock validator can check several
+			-- rejected inputs on the same stop. Real connections fail closed.
+			if client or not (protected and guard.unblock and not guard.purchase_queue
+				and not guard.retreat and not guard.reinforcements and resp.error.detail and resp.error.detail.write_rejected) then
+				Orders.clear_owned(client)
+			end
 		end
 		resp.id = req.id
 		return resp
@@ -7118,7 +7217,7 @@ function BridgeCore.create(config)
 
 	local function close_client(idx)
 		local c = M.clients[idx]
-		if c then Orders.clear_owned(c) end
+		if c then Orders.disconnect(c) end
 		if c and c.sock then
 			local ok, err = pcall(c.sock.close, c.sock)
 			if not ok then log_msg("error", "client close error: %s", tostring(err)) end
