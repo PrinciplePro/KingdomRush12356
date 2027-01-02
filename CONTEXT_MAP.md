@@ -2,6 +2,8 @@
 
 Start with [AGENTS.md](AGENTS.md) for safety and [HANDOFF.md](HANDOFF.md) for deployment and recent validation. This page maps the current code to the native symbols behind it. Archive line numbers and prototype IDs in the reference below belong to the inspected desktop 6.4.46 builds. Recheck them after game updates.
 
+[Phases 1–3 passed offline](HANDOFF.md#offline-baseline) at `4ca51a7` with **418/418** tests and 19 unchanged snapshots. KR1 and KR3 Slot 3 smoke tests await separate authorization in new windows. Phase 4 and KR5/KR6 are deferred. P3c remains on hold.
+
 ## Where to look
 
 The MCP client starts [server.py](mcp_bridge/server.py) over stdio. [TacticalSession](mcp_bridge/session.py) calls [KRBridgeClient](tactics/bridge_client.py) over NDJSON at `127.0.0.1:18770`. Each title loads [bridge_core.lua](adapters/love2d_common/bridge_core.lua) and its siblings [air.lua](adapters/love2d_common/air.lua), [reinforcements.lua](adapters/love2d_common/reinforcements.lua) and [tower_cards.lua](adapters/love2d_common/tower_cards.lua). The latter loads on demand.
@@ -9,6 +11,8 @@ The MCP client starts [server.py](mcp_bridge/server.py) over stdio. [TacticalSes
 | Question | Owner | First regression tests under `tests/` |
 | --- | --- | --- |
 | Why did a tool or transport response change? | `server.py` tool definitions, `session.py` orchestration, `bridge_client.py` timeouts | `test_contracts.py`, `test_snapshots.py`, `test_text_snapshots.py`, `test_resilience.py` |
+| What stops a cancelled call or a concurrent tool? | [Cancellation and connection ownership](#cancellation-and-connection-ownership), `_cancellable`, `CallCancellation`, `_exclusive` | [test_mcp_cancellation.py](tests/test_mcp_cancellation.py), [test_session_isolation.py](tests/test_session_isolation.py) |
+| Which client can write, acknowledge events or release a pause? | `Orders.scope`, `Orders.authorize`, `Orders.handoff`, `Orders.disconnect` | [test_order_ownership.py](tests/test_order_ownership.py), [test_order_connections.py](tests/test_order_connections.py) |
 | Which fields reach the player? | [advisor.py](tactics/advisor.py) `summarize_state` and `build_loadout_report`, [common.py](tactics/common.py) `tower_slot` and `top_threats` | `test_batch3b.py`, `test_patch25.py`, `test_patch26.py` |
 | Why did a road, choke, rally or range change? | [Routes and map](#routes-and-map), [tower coverage](#tower-coverage), [topology.py](tactics/topology.py), [visualizer.py](tactics/visualizer.py) | [test_tower_geometry.py](tests/test_tower_geometry.py), [test_partial_paths.py](tests/test_partial_paths.py) |
 | Why did execution stop or miss a flier? | [Stops and air defense](#stops-and-air-defense), `PAUSE_EVENTS`, `Air.window_reader` | [test_leak_alerts.py](tests/test_leak_alerts.py), [test_air_defense.py](tests/test_air_defense.py) |
@@ -16,8 +20,12 @@ The MCP client starts [server.py](mcp_bridge/server.py) over stdio. [TacticalSes
 | What did this run actually establish? | [Run evidence](#run-evidence), [blackbox.py](tactics/blackbox.py), [notes.py](tactics/notes.py) | `test_batch3a.py`, `test_batch3c.py`, `test_legacy_samples.py`, `test_enemy_immunities.py` |
 | Is an order legal and settled? | `TacticalSession.act`, `M.assert_write_allowed`, [native orders](#native-orders) | `test_phase1b.py`, `test_batch2.py`, `test_sunray.py` |
 | What can a standing order do? | [Standing orders](#standing-orders), [executor.py](tactics/executor.py), [session.py](mcp_bridge/session.py) | [test_standing_orders.py](tests/test_standing_orders.py), [test_standing_orders_lua.py](tests/test_standing_orders_lua.py), [test_purchase_queue.py](tests/test_purchase_queue.py) |
+| Is this pause safe to take over or resume? | `Executor.initial_guard`, `_check`, `take_block`, [pause evidence](#run-evidence) | [test_order_guards.py](tests/test_order_guards.py), [test_order_boundaries.py](tests/test_order_boundaries.py) |
+| Was a write rejected, left uncertain or interrupted by a watch? | `TacticalSession._order_write`, `M.dispatch_request`, `Orders.sample` | [test_order_settlement.py](tests/test_order_settlement.py), [test_order_watches.py](tests/test_order_watches.py) |
 | How does a retreat bind and confirm its target? | [Hero retreat](#hero-retreat), [retreat.py](tactics/retreat.py), [bridge_core.lua](adapters/love2d_common/bridge_core.lua) | [test_hero_retreat.py](tests/test_hero_retreat.py), [test_hero_positions.py](tests/test_hero_positions.py) |
 | Which enemies qualify and what proves the cast? | [Conditional reinforcements](#conditional-reinforcements), [reinforcements.py](tactics/reinforcements.py), [reinforcements.lua](adapters/love2d_common/reinforcements.lua) | [test_reinforcements.py](tests/test_reinforcements.py) |
+| Why did a KR3 hero spell fail or show a different cooldown? | [KR3 hero spells](#kr3-hero-spells), `ultimate_rejection`, `ultimate_cooldown` | [test_kr3_ultimates.py](tests/test_kr3_ultimates.py), [test_kr3_ultimate_targets.py](tests/test_kr3_ultimate_targets.py) |
+| Can the hero spell hit a flier? | `Air.ability`, `controller_air`, [native interactions](#kr3-hero-spells) | [test_kr3_air_interactions.py](tests/test_kr3_air_interactions.py) |
 | Where are prices, receipts, concurrent income and cooldowns checked? | [Purchase mechanics](#purchase-mechanics), [purchases.py](tactics/purchases.py), [native orders](#native-orders), [P2 contract](P2_PURCHASE_QUEUE.md) | `test_purchase_queue.py`, `test_phase1b.py`, `test_phase2.py`, `test_batch1.py`, `test_batch3b.py`, `test_batch3c.py` |
 
 [tests/support/paths.py](tests/support/paths.py) resolves the read-only executable and `lua51.dll` under `D:\SteamLibrary\steamapps\common`. Title adapters supply game IDs and ability specs. The active roster and usability come from the battle.
@@ -28,9 +36,22 @@ The MCP client starts [server.py](mcp_bridge/server.py) over stdio. [TacticalSes
 | [kr2](adapters/kr2/kr_ai_bridge.lua) | `458710` | Kingdom Rush Frontiers | Rain, reinforcements | `kingdom_rush_frontiers` |
 | [kr3](adapters/kr3/kr_ai_bridge.lua) | `816340` | Kingdom Rush Origins | Thunder, reinforcements, hero spell | `kingdom_rush_origins` |
 
+## Cancellation and connection ownership
+
+Phase 2 (`128ec07`) keeps all four MCP signatures and the synchronous Python API.
+
+- [server.py](mcp_bridge/server.py) wraps each tool in `_cancellable`. AnyIO passes a per-call [CallCancellation](tactics/bridge_client.py) to the worker. Trace `_wait` and `TacticalSession._call_bridge` before initial unpause, during polling and tower card reads, and before writes and resumes. Cancellation interrupts waits and shuts down only the socket bound to that request. The worker owns buffer and connection cleanup. If cancellation interrupts an in-flight write, record unknown settlement. Never retry the write or resume the game automatically.
+- [session.py](mcp_bridge/session.py) uses `_exclusive` across `observe`, `inspect`, `act` and `execute`. A second call on the same session fails immediately with `SESSION_BUSY`, including reads. The lock covers the socket, `_running_config`, `_recorder` and `_last_event_seq` through cleanup.
+- In [bridge_core.lua](adapters/love2d_common/bridge_core.lua), `handle_configure_auto_pause` binds `Orders.scope` to the connection and battle for all 15 nonempty combinations. `take_block` enters `stopped` directly. Other guarded calls move from `configured` to `running` and then `stopped`. `Orders.owned_by` also supports offline `M.dispatch_request(req)` with a nil client. Legacy advances retain disconnect protection without exclusive order ownership.
+- `Orders.authorize` rejects another connection's writes, `set_paused`, `configure_auto_pause` and `get_events` with `ack_seq` as `ORDER_BUSY`. The owner keeps its orders. A copied or expired `pause_guard` fails with `STALE_PAUSE`. Raw `ping`, `get_state` and `get_events` without an acknowledgement remain available.
+- `Orders.handoff` retires private watches on the stopped owner's first event page. Ownership stays in `draining` until the owner acknowledges the last sequence read or receives an empty, caught-up page. `Orders.prune` drops stale battle ownership. See [event recording](#run-evidence).
+- `close_client` calls `Orders.disconnect` for the departing connection. Only a running owner in the same active battle can trigger a pause. Require numeric Slot 3, an unpaused board and no pause menu, notification or `gui_hidden`. Set `store.paused` and `M.tracker.was_paused` without inventing `last_auto_pause`. Disconnect after normal handoff leaves the board alone.
+
 ## Standing orders
 
-The accepted baseline includes P1 `tower_unblock` at `438e172`, P2 `purchase_queue` at `1f5ae20`, P3a `hero_retreat` at `664b783` and P3b `reinforcements`. Preserve each order and their combined behavior. See the [P2 contract](P2_PURCHASE_QUEUE.md), [P3a acceptance](HANDOFF.md#p3a-acceptance) and [P3b acceptance](HANDOFF.md#p3b-acceptance).
+The accepted baseline includes P1 `tower_unblock` at `438e172`, P2 `purchase_queue` at `1f5ae20`, P3a `hero_retreat` at `664b783` and P3b `reinforcements` at `48164f0`. Preserve each order and their combined behavior. See the [P2 contract](P2_PURCHASE_QUEUE.md), [P3a acceptance](HANDOFF.md#p3a-acceptance) and [P3b acceptance](HANDOFF.md#p3b-acceptance).
+
+Phase 1 (`4e5fbb3`) routes every nonempty combination through `Executor.probe` and `initial_guard`. A lone `tower_unblock` uses `order_probe` to read `simulation_ts`. Require a safe paused board and valid clocks. Only a current, isolated `tower_blocked` stop permits `take_block`. Omitted, null and empty orders retain the legacy wire requests, results and blackbox format.
 
 | Owner | What to trace |
 | --- | --- |
@@ -39,6 +60,8 @@ The accepted baseline includes P1 `tower_unblock` at `438e172`, P2 `purchase_que
 | [executor.py](tactics/executor.py) | `initial_guard` checks capabilities, retreat and reinforcement bindings, queue head and block takeover. `_check` checks all pause reasons, epoch, tick, events, lives and pending targets. `next_step` prioritizes a witnessed retreat, reinforcement cast, click burst, purchase, then resume. `accept` verifies receipts. Purchases, retreats and casts also require a matching fresh board. `report` separates confirmed actions, remaining authority and handoff. |
 | [bridge_client.py](tactics/bridge_client.py), [bridge_core.lua](adapters/love2d_common/bridge_core.lua) | Internal `get_state` probes expose unrounded `simulation_ts`. Check `guarded_purchases` for a queue and `guarded_reinforcements` for P3b. A missing capability yields `GUARD_UNAVAILABLE` even if P1 supports `guarded_pause`. Follow `matches_frame`, `matches_pause`, `matches_head`, `guard_purchase`, `handle_set_paused` and `M.dispatch_request`. |
 | [session.py](mcp_bridge/session.py), [blackbox.py](tactics/blackbox.py) | `_order_write` sends once, rereads after purchases, retreats and casts and records native evidence even on failure. `record_action` tags the trigger, simultaneous reasons and receipt only for `source="standing_order"`. Ordinary `act` retains its original format. One decision can span several internal stops. |
+
+**Settlement and watches.** `_order_write` accepts `write_rejected=true` only on a matching error response that proves a pre-write veto. A missing receipt or failed confirmation leaves settlement unknown. Preserve any `head_unconfirmed`, `move_unconfirmed` or `cast_unconfirmed` flag and never replay. `Orders.sample` isolates private watch failures, preserves native alarms and reports `WATCH_ERROR` in `standing_order_error`. Clear failed watches and stop automatic action.
 
 **Stop ownership.** P1 can handle clickable `tower_blocked` stops. P2 can handle its active `gold_threshold` and a borrowed `build_complete`. P3a requires its own `hero_low_hp` evidence. P3b owns only a private `reinforcements_ready` match. Check the primary reason and every `other_pause_reasons` entry before acting. A conflict vetoes all actions and resume. Recheck after each write, including risks witnessed during settlement. A leak alert always hands back. Process authorized retreat, reinforcement, clicks and FIFO purchases in order. Requote after clicks. A releasing target still marked blocked must hand back `TOWER_BLOCKED`.
 
@@ -58,7 +81,7 @@ The accepted baseline includes P1 `tower_unblock` at `438e172`, P2 `purchase_que
 - [Reinforcements and ReinforcementWatch](tactics/reinforcements.py) require `ability_id="power_2"`, integer `slot=2`, a condition, `path_index`, `node_min`, `node_max`, `x`, `y`, `radius`, `min_enemies` and `max_actions` (1–8). `Executor.probe` sends the spec at entry and `reinforcement_probe=True` for later reads. An already ready match returns control at the entry tick.
 - [reinforcements.lua](adapters/love2d_common/reinforcements.lua) checks an active path, inclusive node range and circular world-space zone together. `qualifies` excludes dead, limbo, flying (`vis.flags & F_FLYING`) and unblockable (`vis.bans & F_BLOCK`) enemies. `blocked_ground` verifies a living friendly soldier in `enemy.blockers`. `ground_intercept` requires empty blockers, no stun and positive `motion.max_speed`. Sampling does not consume leak alerts.
 - Follow `R.probe`, `R.bind`, `R.poll`, `R.matches` and `R.cast`. Check `path_db:valid_node_nearby(x,y,nil,NF_RALLY)` and `grid_db:cell_is_only(x,y,bit.bor(TERRAIN_LAND,TERRAIN_ICE))` before advancing and casting. Preserve the exact point. Never invoke the level's `fn_can_power`. Bind the original `Power2Button.fire` and reject aliases of buttons 1 and 3.
-- In [bridge_core.lua](adapters/love2d_common/bridge_core.lua), `Orders.sample` evaluates the watch after native alarms, including during guarded settlement. `matches_pause` rechecks the stopped frame. `M.dispatch_request` ties watches to the owner. The stopped owner's `get_events`, guarded failure and `close_client` clear them.
+- In [bridge_core.lua](adapters/love2d_common/bridge_core.lua), `Orders.sample` evaluates the watch after native alarms, including during guarded settlement. `matches_pause` rechecks the stopped frame. Trace [watch cleanup and event handoff](#cancellation-and-connection-ownership) with the [shared reinforcement fixture](tests/support/reinforcements.py).
 - All three desktop archives use `all-desktop/game_gui.lua` → `Power2Button.fire` L2045–2065 → `PowerButton.fire` L1935–1938 → `PowerButton.set_mode` L1878–1900. The paused button synchronously enters cooldown with `cooldown_view.start_ts = store.ts`. The bridge derives `usable=false`. Keep the cast clock distinct from the `tick_ts` budget. No confirmation ticks are needed.
 - `ReinforcementWatch.verify_receipt` and `Executor.confirm_cast` reconcile the trigger, point, event cursor, tick and cooldown against a fresh paused board. `cast_confirmed` proves consumption only. An uncertain write sets `cast_unconfirmed`, records unknown settlement and ends authority without retry. See [offline tests](tests/test_reinforcements.py) and [live evidence](HANDOFF.md#p3b-acceptance).
 
@@ -121,6 +144,31 @@ Use `inspect(target="tower", holder_id="T09")` with the actual observed ID. Pres
 - `air.lua` resolves `can_hit_air` from enabled attacks, projectiles and ability templates, including capped reinforcement aliases. Missing evidence stays unknown. `topology._air_coverage` estimates automatic basic tower coverage along active centerlines and their continuations. `exit_gap_px` measures the uncovered tail when known. `Air.window_reader` instead checks the flier's own track through the last covered node, sharing the scan only within a poll. These estimates cannot guarantee a shot or kill.
 - KR1/KR2 `strike_targets[].rain_target.lead_pos` is a terrain-checked estimate of the first impact, subject to scatter. A read must never invoke `level:fn_can_power` because it can mutate the level. For flying leaks, attribution uses `ready_air_abilities` and preserves the raw ready list. Check actual order receipts before inferring a missed cast.
 
+## KR3 hero spells
+
+Phase 3 (`4ca51a7`) keeps `power_3` permanently manual through `act` with `cast_ability`. In [bridge_core.lua](adapters/love2d_common/bridge_core.lua), trace `get_primary_gui_hero`, `inspect_ability` and `handle_cast_ability`. All 16 heroes use `target_mode="point"`, including Wilbur. The [KR3 LuaJIT fixture](tests/support/kr3_ultimate.py) exercises the native controllers and button at ranks 0 and 3.
+
+**Target checks.** Only the native `controller.can_fire_fn(controller, wx, wy, store)` can approve the point. After a veto, [ultimate_rejection](adapters/kr3/kr_ai_bridge.lua) classifies it using `kr3/game_templates.lua` and `kr3/game_scripts.lua`.
+
+- Eleven terrain or path predicates yield `INVALID_TERRAIN`. Reg'son, Lynn and Durax require an eligible clickable enemy and yield `NO_VALID_ENEMY`. Lynn shares Reg'son's predicate (templates L6365). Durax excludes fliers.
+- Rag checks `P:valid_node_nearby(x, y, nil, NF_RALLY)` and `GR:cell_is_only(x, y, TERRAIN_LAND)` first (scripts L5763–5774). A failed point check yields `INVALID_TERRAIN`. A valid point with no eligible ground enemy on land yields `NO_VALID_ENEMY`. The enemy's own terrain belongs to the enemy check.
+- Wilbur's native predicate accepts the point (scripts L7911). An unrecognized veto yields `INVALID_TARGET`. A validator exception stops the cast with `INTERNAL_ERROR`.
+
+**Cooldown.** `ultimate_cooldown` in `bridge_core.lua` serves both the hero and ability views. Before first cast, use a positive initialized controller cooldown only when the button still shows the two-second placeholder, has no start timestamp and is outside cooldown. During cooldown use the native button and `store.ts` (`all-desktop/game_gui.lua` L1859, L2089–2103).
+
+**Air targets.** [Air.ability](adapters/love2d_common/air.lua) calls `controller_air` for the following cases. Check the update script and child attack evidence. Missing or mixed evidence stays `nil` and is excluded from `ready_air_abilities`.
+
+| Hero | `can_hit_air` | Native evidence |
+| --- | --- | --- |
+| Arivan | `true` | The direct area hit bypasses inherited `damage_bans` (scripts L3566–3590). |
+| Wilbur | `true` | Spawned drones acquire and hit fliers through `custom_attack` (L7915–7923, L7981–8061). |
+| Denas | `false` | The summoned guards have melee attacks only (L2589–2606). |
+| Faustus | `nil` | The script creates dragons without a controller template link to a verified active attack. |
+| Lilith | `nil` | The random meteor branch can hit air. The angel target filter excludes fliers. |
+| Phoenix | `nil` | The trigger excludes fliers even though the blast's `damage_vis_bans` allows them. |
+
+[Native interaction tests](tests/test_kr3_air_interactions.py) trace damage to `enemy_perython` from Arivan and Wilbur. Denas's guards expire without hitting the flier and can block and damage `enemy_gnoll_reaver` on the ground.
+
 ## Hero activity
 
 - `classify_hero_state` uses rally orders, waypoints, velocity and motion animations. A stationary shot can clear `motion.arrived`. `track_hero_activity` separates idle time, hostile contact and recent support. `xp_stalled_sec` independently requires a levelable hero and 12 combat seconds without XP. `no_contact_sec` can appear from 8 s. The blackbox records `HERO_NO_CONTACT` from 12 s. Frozen reads add no time.
@@ -130,7 +178,8 @@ Use `inspect(target="tower", holder_id="T09")` with the actual observed ID. Pres
 
 ## Run evidence
 
-- `get_events` pages carry a battle `event_epoch`. The session drains 200 rows per page and acknowledges recorded sequences. Explicit replays never acknowledge. The 4,096-entry ring retains 256 recent rows after confirmation. `dropped_events` counts lost unconfirmed events.
+- `get_events` pages carry a battle `event_epoch`. `TacticalSession._sync_state_and_events` drains 200 rows per page and advances `_last_event_seq` only after any required [owner acknowledgement](#cancellation-and-connection-ownership) succeeds. Explicit replays never acknowledge. The 4,096-entry ring retains 256 recent rows after confirmation. `dropped_events` counts lost unconfirmed events.
+- When settlement spans ticks, `Executor.settlement_pause` verifies the original stop. [BlackboxRecorder.record_execute](tactics/blackbox.py) stores optional `decisions[].pause_tick` for that stop and keeps `tick` and `event_seq` at handoff. If the final board is unavailable, `Executor.interrupted_pause` can preserve a receipt-backed `leak_danger` warning with `snapshot_unavailable=true`. It is internal evidence, with no new wire field.
 - `inspect(target="enemies")` uses board sightings in this run, including intermediate polls. First sighting can differ from spawn time. No wave table or prior notes seed it. The skull preview follows visibility and seen masks. See the native evidence below for immunities.
 - A run keeps `actions`, `events`, `decisions`, `execute_configs` and `analysis`. Each decision's `config` is zero-based. Match `event_seqs` at the same tick and inspect `analysis.leak_events[].before_loss` for prior warnings, decisions and actions. Treat diagnostics as observations. A ready ability does not prove it could have saved the lane.
 - Schema 2 stage notes use `krX_L##_m#_d#.json`. `attempts_count` and `best_stars` span the stage. Keep the last 20 attempts. `note_for_loadout` scopes history and `leak_facts` by `loadout_sig` and summarizes `other_loadouts`. KR1 ignores temporary hero levels and skills. KR2/3 use opening or delayed-deployment levels and ranks. Missing opening data limits reuse. Only effective star upgrades count.
@@ -190,7 +239,7 @@ The following fields belong to the native store. The compact MCP digest selects 
 - **Enemies** (`e.enemy ~= nil`): `e.id`, `e.template_name`, `e.pos.{x,y}`, `e.health.{hp, hp_max, dead, armor, magic_armor, raw_armor, raw_magic_armor, immune_to}`, `e.nav_path.{pi, spi, ni, dir}`, `e.motion.{speed, max_speed}`, `e.vis.flags` (`F_FLYING` etc.), plus `path_db:nodes_to_goal(e.nav_path)`.
 - **Heroes (`heroes: [...]`)**: `game.game_gui:list_heroes()` (`all-desktop/game_gui.lua` L1042–1058) and `game.store.main_hero`: `e.id`, `e.template_name`, `e.pos`, `e.health`, `e.hero.{level, xp, skills}`, `e.nav_rally.{pos, center}`.
 - **Abilities (`abilities: [...]`)** (`all-desktop/game_gui.lua` L1878–2103 & L4961–5095):
-  - `power_1` is Rain of Fire in KR1/2 and Thunderbolt in KR3. `power_2` is reinforcements. KR3 adds `power_3` with `point` or `point_or_global` targeting.
+  - `power_1` is Rain of Fire in KR1/2 and Thunderbolt in KR3. `power_2` is reinforcements. [KR3 hero spells](#kr3-hero-spells) use `power_3` with `point` targeting.
   - Status fields: `mode` (`"ready"`/`"cooldown"`/`"locked"`/`"selected"`/`"default"`), `:is_disabled()`, `cooldown_view.start_ts`, `cooldown_time`, plus `usable` / `unusable_reason` (`HERO_ABSENT` / `HERO_DEAD` / `ABILITY_LOCKED` / `ABILITY_COOLDOWN` / `ABILITY_DISABLED`).
 
 - KR3 Stage 1 campaign uses `manual_hero_insertion`. The original Stage 1 check saw Eridan at wave 5, `power_2` at wave 2, `power_1` at wave 3 and `power_3` at wave 6. Stage 2 has different tutorial gates. Check `abilities[].usable` at wave zero. The bridge reports `unusable_reason` and `cooldown_remaining`. The MCP digest calls these `reason` and `cd_rem`.

@@ -1,13 +1,25 @@
 # HANDOFF.md — Kingdom Rush tactical companion
 
-**2027-01-01 · P1, P2, P3a and P3b accepted and frozen · P3c on hold** · [Safety and contribution rules](AGENTS.md) · [Source and test index](CONTEXT_MAP.md#where-to-look)
+**Phases 1–3 accepted offline · KR1 and KR3 Slot 3 smoke tests pending** · [Safety and contribution rules](AGENTS.md) · [Source and test index](CONTEXT_MAP.md#where-to-look)
 
 ## Start here
 
-1. Run `git status --short` first in `D:\My Coding\KingdomRush12356`. Preserve the actual working tree. Commit `438e172` contains P0 and P1. Commit `1f5ae20` contains P2, both live-test fixes, regressions and the approved tool snapshot. Commit `664b783` contains P3a and the waypoint cache fix.
-2. Preserve the [P2 contract](P2_PURCHASE_QUEUE.md), [P3a acceptance](#p3a-acceptance), [P3b acceptance](#p3b-acceptance) and [combined behavior](CONTEXT_MAP.md#standing-orders). The baseline is 338 passing offline tests and 19 reviewed snapshots.
-3. **P3c requires separate approval.** Leave Steam files, saves, the external sandbox, prompts, SOPs and reports untouched. The live sessions below are historical. Check the actual title, slot and board again before any separately authorized live work.
-4. For future engineering work, follow [AGENTS.md](AGENTS.md) and [verification](#verification). Preserve the working snapshots before editing. No snapshot replacement or live retest is pending through P3b.
+1. Run `git status --short` first in `D:\My Coding\KingdomRush12356`. Preserve the working tree. For engineering work, freeze the working snapshots before editing and follow the [approval gate](#verification) for any replacement.
+2. **Next live checks require separate authorization.** Use a new window and isolated test data for each of KR1 and KR3. Follow [launch and reload](#launch-and-reload), check [save baselines](#save-baselines) and verify the title, numeric Slot 3 and board before any write. The live evidence below predates the three offline phases.
+3. Leave Steam files, saves, the external gameplay sandbox, prompts, SOPs and reports untouched. Prompt and SOP updates await both smoke tests and a separate request in another window.
+4. Phase 4 and KR5/KR6 are deferred. **P3c remains on hold pending separate approval.**
+
+## Offline baseline
+
+The accepted code baseline is `4ca51a70c3a1d3cbb4e87116a3300068df04ffe1`. All three phases kept the four-tool interface and all 19 reviewed snapshots unchanged.
+
+| Phase | Commit | Full suite | Accepted behavior |
+| --- | --- | --- | --- |
+| 1 | `4e5fbb3` | 374/374 | [Standing orders](CONTEXT_MAP.md#standing-orders) share entry guards, including `take_block` for `tower_unblock` alone. `write_rejected` distinguishes a pre-write veto from uncertain settlement. Watch failures yield `WATCH_ERROR` and retire private watches. [Run evidence](CONTEXT_MAP.md#run-evidence) covers optional `pause_tick` and `Executor.interrupted_pause`. |
+| 2 | `128ec07` | 403/403 | [MCP cancellation](CONTEXT_MAP.md#cancellation-and-connection-ownership) reaches all four tools through `_cancellable` and `CallCancellation`. `SESSION_BUSY` protects one session. Lua `Orders.scope` enforces `ORDER_BUSY`, protects event acknowledgements and gates a pause on disconnect during advancement. |
+| 3 | `4ca51a7` | **418/418** | [KR3 hero spells](CONTEXT_MAP.md#kr3-hero-spells) remain manual. All 16 heroes were checked at ranks 0 and 3. Native vetoes map to `INVALID_TERRAIN`, `NO_VALID_ENEMY` or `INVALID_TARGET`. Air checks preserve unknowns. The first-cast display corrects the two-second placeholder. |
+
+The 2027-01-01 [standing orders](#standing-orders) milestones remain frozen. `438e172` contains P0 and P1. `1f5ae20` contains [P2](P2_PURCHASE_QUEUE.md), both live-test fixes, regressions and the approved tool snapshot. `664b783` contains [P3a](#p3a-acceptance) and the waypoint cache fix. `48164f0` contains [P3b](#p3b-acceptance). Preserve their [combined behavior](CONTEXT_MAP.md#standing-orders).
 
 ## Standing orders
 
@@ -133,9 +145,12 @@ For a future approved live check, restart the game through Steam after Lua chang
 
 ## Verification
 
-From the repository root use the project environment. P1 passed 226 full tests and P2 passed 273. P3a added 36 tests and four cache regressions. The retreat and positioning suite passed **49/49**. P3a full runs with a candidate directory and with `KR_SNAPSHOT_OUT` unset each passed **313/313**, zero skips. P3b added 25 tests. After replacing only the approved tool snapshot, the full suite passed **338/338** with `KR_SNAPSHOT_OUT` unset, zero skips.
+At `4ca51a7` both full offline runs passed **418/418** with zero skips. Independent SHA-256 comparisons matched all 19 reviewed files. For reproduction, use the project environment from the repository root. The first three commands cover the [new regression modules](CONTEXT_MAP.md#where-to-look) in phase order.
 
 ```powershell
+.\.venv\Scripts\python.exe -B -m unittest tests.test_order_guards tests.test_order_boundaries tests.test_order_settlement tests.test_order_watches
+.\.venv\Scripts\python.exe -B -m unittest tests.test_mcp_cancellation tests.test_session_isolation tests.test_order_ownership tests.test_order_connections
+.\.venv\Scripts\python.exe -B -m unittest tests.test_kr3_ultimates tests.test_kr3_ultimate_targets tests.test_kr3_air_interactions
 .\.venv\Scripts\python.exe -B -m unittest tests.test_reinforcements
 .\.venv\Scripts\python.exe -B -m unittest tests.test_hero_retreat tests.test_hero_positions
 .\.venv\Scripts\python.exe -B -m unittest tests.test_purchase_queue tests.test_standing_orders tests.test_standing_orders_lua tests.test_standing_orders_baseline tests.test_batch3c tests.test_contracts
@@ -147,6 +162,7 @@ From the repository root use the project environment. P1 passed 226 full tests a
 
 ### Earlier verification
 
+- P1 passed 226 full tests and P2 passed 273. P3a added 36 tests and four cache regressions. The retreat and positioning suite passed **49/49**. P3a full runs with a candidate directory and with `KR_SNAPSHOT_OUT` unset each passed **313/313**, zero skips. P3b added 25 tests. After replacing only the approved tool snapshot, the full suite passed **338/338** with `KR_SNAPSHOT_OUT` unset, zero skips.
 - The 2026-12-31 suite passed 193 tests, including local LuaJIT fixtures for all three games, loopback protocol checks and the four-tool interface. `tests.test_batch3b.Batch3B.test_observe_bytes_l02_campaign` pins L02 wave-zero UTF-8 text without notes or overlay at 5,376 / 9,939 / 8,126 bytes for KR1/2/3.
 - **Earlier geometry validation.** Complete centerlines matched native nodes in 13 stages. The separate P2-A check covered L01–L10 in each title. Of 2,563 center-covered tower/option and route combinations, 316 showed a bypass. All 398 holders across 124 paths matched the independent check. These counts measure geometry only. Local, ignored reports are `runs/geometry_01a2c9d9/verification.md` and `runs/p2a_01a2c9d9/verification.md`.
 - **Geometry snapshots.** Geometry P0–P1 changed nine files (`idle`, `busy` and `tool_text` for each game). Geometry P2-A changed only the `inspect` description in `mcp_tools.json`.
